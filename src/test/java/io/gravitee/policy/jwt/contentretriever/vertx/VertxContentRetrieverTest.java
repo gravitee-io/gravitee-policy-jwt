@@ -16,20 +16,28 @@
 package io.gravitee.policy.jwt.contentretriever.vertx;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.github.tomakehurst.wiremock.client.BasicCredentials;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.policy.jwt.configuration.AuthConfiguration;
 import io.gravitee.policy.jwt.configuration.SecurityType;
+import io.gravitee.policy.jwt.utils.UrlRedactor;
 import io.gravitee.policy.v3.jwt.jwks.retriever.RetrieveOptions;
 import io.vertx.rxjava3.core.Vertx;
+import java.net.MalformedURLException;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
+import org.slf4j.LoggerFactory;
 
 @WireMockTest
 class VertxContentRetrieverTest {
@@ -43,6 +51,30 @@ class VertxContentRetrieverTest {
 
     @Mock
     private Configuration configuration;
+
+    @Test
+    void should_log_redacted_url_when_system_proxy_cannot_be_built(WireMockRuntimeInfo wmRuntimeInfo) {
+        stubFor(get(urlPathEqualTo("/ids")).willReturn(ok().withBody(SAMPLE_RESPONSE)));
+        final String secret = UUID.randomUUID().toString();
+        final String url = "http://user:" + secret + "@localhost:" + wmRuntimeInfo.getHttpPort() + "/ids?token=" + secret;
+        final Logger logger = (Logger) LoggerFactory.getLogger(VertxContentRetriever.class);
+        final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            new VertxContentRetriever(Vertx.vertx(), configuration, RetrieveOptions.builder().useSystemProxy(true).build(), null)
+                .retrieve(url)
+                .test()
+                .awaitDone(10, TimeUnit.SECONDS);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anyMatch(message -> message.contains("[http://localhost:" + wmRuntimeInfo.getHttpPort() + "/ids]"))
+            .noneMatch(message -> message.contains(secret));
+    }
 
     @Test
     void should_fetch_content(WireMockRuntimeInfo wmRuntimeInfo) {
@@ -146,6 +178,45 @@ class VertxContentRetrieverTest {
             .assertError(throwable -> throwable.getMessage().contains("Invalid status code 404"));
 
         verify(getRequestedFor(urlPathEqualTo("/ids")));
+    }
+
+    @Test
+    void should_not_write_user_info_nor_query_in_error_status_message(WireMockRuntimeInfo wmRuntimeInfo) {
+        stubFor(get(urlPathEqualTo("/ids")).willReturn(unauthorized()));
+        final String baseUrl = wmRuntimeInfo.getHttpBaseUrl();
+
+        VertxContentRetriever contentRetriever = new VertxContentRetriever(
+            Vertx.vertx(),
+            configuration,
+            RetrieveOptions.builder().build(),
+            null
+        );
+
+        contentRetriever
+            .retrieve(baseUrl.replace("http://", "http://user:secret@") + "/ids?token=abc")
+            .test()
+            .awaitDone(10, TimeUnit.SECONDS)
+            .assertError(throwable -> ("Invalid status code 401 received from " + baseUrl + "/ids").equals(throwable.getMessage()));
+    }
+
+    @Test
+    void should_not_write_invalid_url_in_error_message() {
+        VertxContentRetriever contentRetriever = new VertxContentRetriever(
+            Vertx.vertx(),
+            configuration,
+            RetrieveOptions.builder().build(),
+            null
+        );
+
+        contentRetriever
+            .retrieve("user:secret@gravitee.io/jwks.json?token=abc")
+            .test()
+            .awaitDone(10, TimeUnit.SECONDS)
+            .assertError(
+                throwable ->
+                    throwable instanceof MalformedURLException &&
+                    ("Invalid url " + UrlRedactor.UNPARSABLE_URL).equals(throwable.getMessage())
+            );
     }
 
     @Test
