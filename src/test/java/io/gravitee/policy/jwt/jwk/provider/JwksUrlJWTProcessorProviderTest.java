@@ -19,6 +19,9 @@ import static io.gravitee.common.http.HttpStatusCode.INTERNAL_SERVER_ERROR_500;
 import static io.gravitee.policy.jwt.jwk.provider.DefaultJWTProcessorProvider.ATTR_INTERNAL_RESOLVED_PARAMETER;
 import static io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver.JWKS_RESOLUTION_ERROR_KEY;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.nimbusds.jose.jwk.JWK;
@@ -37,6 +40,7 @@ import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.jwk.AbstractJWKTest;
 import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver;
+import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver.ResolutionException;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.observers.TestObserver;
@@ -46,9 +50,12 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -184,9 +191,10 @@ class JwksUrlJWTProcessorProviderTest extends AbstractJWKTest {
 
     @Test
     void shouldErrorWhenErrorOccurredWhenRetrievingJWKS() throws Exception {
-        when(contentRetriever.retrieve(JWKS_URL)).thenReturn(Single.error(new RuntimeException(MOCK_EXCEPTION)));
+        final String jwksUrl = JWKS_URL.replace("{type}", UUID.randomUUID().toString());
+        when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.error(new RuntimeException(MOCK_EXCEPTION)));
         when(configuration.getSignature()).thenReturn(Signature.RSA_RS256);
-        when(ctx.getInternalAttribute(ATTR_INTERNAL_RESOLVED_PARAMETER)).thenReturn(JWKS_URL);
+        when(ctx.getInternalAttribute(ATTR_INTERNAL_RESOLVED_PARAMETER)).thenReturn(jwksUrl);
 
         final JwksUrlJWTProcessorProvider cut = new JwksUrlJWTProcessorProvider(configuration);
         ReflectionTestUtils.setField(cut, "contentRetriever", contentRetriever);
@@ -194,12 +202,11 @@ class JwksUrlJWTProcessorProviderTest extends AbstractJWKTest {
 
         obs.assertError(throwable -> {
             // Verify it's the correct exception type
-            assertTrue(throwable instanceof JWKSUrlJWKSourceResolver.ResolutionException);
-            JWKSUrlJWKSourceResolver.ResolutionException resolutionException = (JWKSUrlJWKSourceResolver.ResolutionException) throwable;
+            assertTrue(throwable instanceof ResolutionException);
+            ResolutionException resolutionException = (ResolutionException) throwable;
 
-            // Verify the cause is present and contains the original message
-            assertNotNull(throwable.getCause());
-            assertEquals(MOCK_EXCEPTION, throwable.getCause().getMessage());
+            // Verify the cause chain is not kept
+            assertNull(throwable.getCause());
 
             // Verify the ExecutionFailure attributes
             ExecutionFailure failure = resolutionException.failure();
@@ -212,6 +219,56 @@ class JwksUrlJWTProcessorProviderTest extends AbstractJWKTest {
 
             return true;
         });
+    }
+
+    static Stream<Arguments> configurationsThatDifferByOneRetrievalOption() {
+        return Stream.of(
+            Arguments.of(
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.getConnectTimeout()).thenReturn(500),
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.getConnectTimeout()).thenReturn(5000)
+            ),
+            Arguments.of(
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.getRequestTimeout()).thenReturn(500L),
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.getRequestTimeout()).thenReturn(5000L)
+            ),
+            Arguments.of(
+                (Consumer<JWTPolicyConfiguration>) c -> {},
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.isUseSystemProxy()).thenReturn(true)
+            ),
+            Arguments.of(
+                (Consumer<JWTPolicyConfiguration>) c -> {},
+                (Consumer<JWTPolicyConfiguration>) c -> when(c.getFollowRedirects()).thenReturn(true)
+            )
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("configurationsThatDifferByOneRetrievalOption")
+    void shouldNotShareFailedRetrievalBetweenConfigurationsWithOtherRetrievalOptions(
+        Consumer<JWTPolicyConfiguration> oneOption,
+        Consumer<JWTPolicyConfiguration> otherOption
+    ) {
+        final String jwksUrl = JWKS_URL.replace("{type}", UUID.randomUUID().toString());
+        final JWTPolicyConfiguration otherConfiguration = mock(JWTPolicyConfiguration.class);
+        when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.error(new RuntimeException(MOCK_EXCEPTION)));
+        when(ctx.getInternalAttribute(ATTR_INTERNAL_RESOLVED_PARAMETER)).thenReturn(jwksUrl);
+        when(configuration.getSignature()).thenReturn(Signature.RSA_RS256);
+        oneOption.accept(configuration);
+        when(otherConfiguration.getSignature()).thenReturn(Signature.RSA_RS256);
+        otherOption.accept(otherConfiguration);
+
+        providerFor(configuration).provide(ctx).test().assertError(ResolutionException.class);
+        providerFor(otherConfiguration).provide(ctx).test().assertError(ResolutionException.class);
+        verify(contentRetriever, times(2)).retrieve(jwksUrl);
+
+        providerFor(configuration).provide(ctx).test().assertError(ResolutionException.class);
+        verify(contentRetriever, times(2)).retrieve(jwksUrl);
+    }
+
+    private JwksUrlJWTProcessorProvider providerFor(JWTPolicyConfiguration configuration) {
+        final JwksUrlJWTProcessorProvider provider = new JwksUrlJWTProcessorProvider(configuration);
+        ReflectionTestUtils.setField(provider, "contentRetriever", contentRetriever);
+        return provider;
     }
 
     private JWKSet generateJWKSConfiguration(Integer keySize, Signature signature, int nbIssuers, int nbSecretsPerIssuer) {
