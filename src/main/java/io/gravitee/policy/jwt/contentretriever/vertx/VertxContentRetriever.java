@@ -23,6 +23,7 @@ import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.contentretriever.vertx.authentication.AuthenticationHandler;
 import io.gravitee.policy.jwt.contentretriever.vertx.authentication.BasicAuthenticationHandler;
 import io.gravitee.policy.jwt.contentretriever.vertx.authentication.BearerTokenAuthenticationHandler;
+import io.gravitee.policy.jwt.utils.UrlRedactor;
 import io.gravitee.policy.v3.jwt.jwks.retriever.RetrieveOptions;
 import io.reactivex.rxjava3.core.Single;
 import io.vertx.core.MultiMap;
@@ -32,6 +33,7 @@ import io.vertx.core.http.RequestOptions;
 import io.vertx.rxjava3.core.Vertx;
 import io.vertx.rxjava3.core.http.HttpClient;
 import io.vertx.rxjava3.core.http.HttpClientRequest;
+import java.net.MalformedURLException;
 import java.net.URL;
 import lombok.CustomLog;
 
@@ -70,7 +72,7 @@ public class VertxContentRetriever implements ContentRetriever {
         try {
             finalURL = new URL(url);
         } catch (Throwable throwable) {
-            return Single.error(throwable);
+            return Single.error(new MalformedURLException("Invalid url " + UrlRedactor.redact(url)));
         }
 
         return retrieve(finalURL, true);
@@ -112,7 +114,13 @@ public class VertxContentRetriever implements ContentRetriever {
                         .rxEnd()
                         .andThen(
                             Single.<Content>error(
-                                new Exception(String.format("Invalid status code %d received from %s", response.statusCode(), finalURL))
+                                new Exception(
+                                    String.format(
+                                        "Invalid status code %d received from %s",
+                                        response.statusCode(),
+                                        UrlRedactor.redact(finalURL.toString())
+                                    )
+                                )
                             )
                         );
                 }
