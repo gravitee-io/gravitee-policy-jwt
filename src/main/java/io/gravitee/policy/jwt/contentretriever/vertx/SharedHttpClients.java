@@ -17,6 +17,7 @@ package io.gravitee.policy.jwt.contentretriever.vertx;
 
 import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.node.vertx.proxy.VertxProxyOptionsUtils;
+import io.gravitee.policy.jwt.utils.UrlRedactor;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -73,7 +74,7 @@ public final class SharedHttpClients {
             } catch (Exception e) {
                 log.warn(
                     "JWTPlugin requires a system proxy to be defined to retrieve resource [{}] but some configurations are missing or not well defined: {}",
-                    url.toString(),
+                    UrlRedactor.redact(url.toString()),
                     e.getMessage()
                 );
                 log.warn("Ignoring system proxy");
