@@ -1,3 +1,10 @@
+## [8.1.4](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.3...8.1.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* share and briefly remember failed JWKS retrievals to fail fast and log them ([ec1237e](https://github.com/gravitee-io/gravitee-policy-jwt/commit/ec1237ed9847430711ef05d5139457a40ec051db))
+
 ## [8.1.3](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.2...8.1.3) (2026-10-21)
 
 
