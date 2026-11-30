@@ -17,7 +17,6 @@ package io.gravitee.policy.jwt.contentretriever.vertx.authentication;
 
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpHeaders;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
 
 public class BearerTokenAuthenticationHandler implements AuthenticationHandler {
 
@@ -32,7 +31,7 @@ public class BearerTokenAuthenticationHandler implements AuthenticationHandler {
 
     @Override
     public MultiMap getAuthenticationHeaders() {
-        MultiMap headers = HeadersMultiMap.httpHeaders();
+        MultiMap headers = HttpHeaders.headers();
         headers.add(HttpHeaders.AUTHORIZATION.toString(), "Bearer " + token);
         return headers;
     }
