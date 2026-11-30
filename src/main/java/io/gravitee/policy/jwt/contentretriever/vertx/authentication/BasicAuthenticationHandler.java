@@ -17,7 +17,6 @@ package io.gravitee.policy.jwt.contentretriever.vertx.authentication;
 
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpHeaders;
-import io.vertx.core.http.impl.headers.HeadersMultiMap;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -42,7 +41,7 @@ public class BasicAuthenticationHandler implements AuthenticationHandler {
         String credentials = username + ":" + password;
         String encodedCredentials = Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
 
-        MultiMap headers = HeadersMultiMap.httpHeaders();
+        MultiMap headers = HttpHeaders.headers();
         headers.add(HttpHeaders.AUTHORIZATION.toString(), "Basic " + encodedCredentials);
         return headers;
     }
