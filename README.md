@@ -249,6 +249,13 @@ policy:
 
 ## Changelog
 
+#### [7.0.5](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.4...7.0.5) (2026-11-30)
+
+
+##### Bug Fixes
+
+* share and briefly remember failed JWKS retrievals to fail fast and log them ([aa60064](https://github.com/gravitee-io/gravitee-policy-jwt/commit/aa600648d4cc478e34472534e822c25f1011dbfc))
+
 #### [7.0.4](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.3...7.0.4) (2026-06-04)
 
 
