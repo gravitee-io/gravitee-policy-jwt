@@ -1,3 +1,10 @@
+## [8.1.5](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.4...8.1.5) (2026-12-01)
+
+
+### Bug Fixes
+
+* use HttpHeaders.headers() instead of HeadersMultiMap removed in Vert.x 5.2 ([32b0994](https://github.com/gravitee-io/gravitee-policy-jwt/commit/32b0994440ec99947768d6fe7fb098c8e84a26f8))
+
 ## [8.1.4](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.3...8.1.4) (2026-11-30)
 
 
