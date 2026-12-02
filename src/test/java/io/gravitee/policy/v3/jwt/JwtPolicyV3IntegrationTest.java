@@ -40,4 +40,9 @@ public class JwtPolicyV3IntegrationTest extends JwtPolicyV4EmulationEngineIntegr
     protected OngoingStubbing<Optional<Subscription>> whenSearchingSubscription(String api, String clientId, String plan) {
         return when(getBean(SubscriptionService.class).getByApiAndClientIdAndPlan(api, clientId, plan));
     }
+
+    @Override
+    protected boolean subscriptionIsResolvedBeforeTokenValidation() {
+        return false;
+    }
 }
