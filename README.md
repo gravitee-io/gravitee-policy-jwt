@@ -249,6 +249,13 @@ policy:
 
 ## Changelog
 
+#### [7.0.6](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.5...7.0.6) (2026-12-02)
+
+
+##### Bug Fixes
+
+* **jwt:** record the subscription when a token is only expired ([7398461](https://github.com/gravitee-io/gravitee-policy-jwt/commit/7398461d7bd503bc0126275d0d4a6071b3d3b3c0))
+
 #### [7.0.5](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.4...7.0.5) (2026-11-30)
 
 
