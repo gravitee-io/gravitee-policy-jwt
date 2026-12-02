@@ -564,9 +564,6 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
             if (current instanceof BadJWTException && EXPIRED_JWT_MESSAGE.equals(current.getMessage())) {
                 return true;
             }
-            if (current.getCause() == current) {
-                return false;
-            }
         }
         return false;
     }
