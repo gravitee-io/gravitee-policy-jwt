@@ -37,13 +37,17 @@ import com.nimbusds.jwt.SignedJWT;
 import io.gravitee.apim.gateway.tests.sdk.AbstractPolicyTest;
 import io.gravitee.apim.gateway.tests.sdk.annotations.DeployApi;
 import io.gravitee.apim.gateway.tests.sdk.annotations.GatewayTest;
+import io.gravitee.apim.gateway.tests.sdk.reporter.FakeReporter;
 import io.gravitee.definition.model.Api;
 import io.gravitee.definition.model.Plan;
 import io.gravitee.gateway.api.service.Subscription;
 import io.gravitee.gateway.api.service.SubscriptionService;
 import io.gravitee.gateway.reactive.api.policy.SecurityToken;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
+import io.gravitee.reporter.api.http.Metrics;
 import io.reactivex.rxjava3.core.Single;
+import io.reactivex.rxjava3.observers.TestObserver;
+import io.reactivex.rxjava3.subjects.BehaviorSubject;
 import io.vertx.rxjava3.core.http.HttpClient;
 import io.vertx.rxjava3.core.http.HttpClientRequest;
 import io.vertx.rxjava3.core.http.HttpClientResponse;
@@ -52,6 +56,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.OngoingStubbing;
@@ -149,6 +154,47 @@ public class JwtPolicyV4EmulationEngineIntegrationTest extends AbstractPolicyTes
     }
 
     @Test
+    @DisplayName("Should report the resolved subscription when the token is only expired")
+    void shouldReportSubscription_ifTokenIsOnlyExpired(HttpClient httpClient) throws Exception {
+        wiremock.stubFor(get("/team").willReturn(ok("response from backend")));
+        whenSearchingSubscription(API_ID, CLIENT_ID, PLAN_ID).thenReturn(Optional.of(fakeSubscriptionFromCache(false)));
+
+        Metrics metrics = reported401(httpClient, getJsonWebToken(-120));
+
+        if (subscriptionIsResolvedBeforeTokenValidation()) {
+            assertThat(metrics.getApplication()).isEqualTo("application-id");
+            assertThat(metrics.getPlan()).isEqualTo(PLAN_ID);
+            assertThat(metrics.getSubscription()).isEqualTo("subscription-id");
+        } else {
+            assertThat(metrics.getApplication()).isEqualTo("1");
+            assertThat(metrics.getPlan()).isNull();
+            assertThat(metrics.getSubscription()).isNull();
+        }
+        assertThat(metrics.getErrorKey()).isEqualTo("JWT_INVALID_TOKEN");
+    }
+
+    /**
+     * V4 emulation resolves the subscription before the policy runs. V3 runs the policy first.
+     */
+    protected boolean subscriptionIsResolvedBeforeTokenValidation() {
+        return true;
+    }
+
+    @Test
+    @DisplayName("Should leave the subscription unset when the signature is invalid")
+    void shouldLeaveSubscriptionUnset_ifSignatureIsInvalid(HttpClient httpClient) throws Exception {
+        wiremock.stubFor(get("/team").willReturn(ok("response from backend")));
+        whenSearchingSubscription(API_ID, CLIENT_ID, PLAN_ID).thenReturn(Optional.of(fakeSubscriptionFromCache(false)));
+
+        Metrics metrics = reported401(httpClient, getJsonWebToken(5000, "wrong-secret-wrong-secret-wrong!"));
+
+        assertThat(metrics.getApplication()).isEqualTo("1");
+        assertThat(metrics.getPlan()).isNull();
+        assertThat(metrics.getSubscription()).isNull();
+        assertThat(metrics.getErrorKey()).isEqualTo("JWT_INVALID_TOKEN");
+    }
+
+    @Test
     @DisplayName("Should receive 401 - Unauthorized when calling with an valid token, but no subscription")
     void shouldGet401_ifNoSubscription(HttpClient httpClient) throws Exception {
         wiremock.stubFor(get("/team").willReturn(ok("response from backend")));
@@ -227,13 +273,51 @@ public class JwtPolicyV4EmulationEngineIntegrationTest extends AbstractPolicyTes
     }
 
     private String getJsonWebToken(long secondsToAdd) throws Exception {
+        return getJsonWebToken(secondsToAdd, JWT_SECRET);
+    }
+
+    private String getJsonWebToken(long secondsToAdd, String secret) throws Exception {
         JWTClaimsSet jwtClaimsSet = new JWTClaimsSet.Builder()
             .claim("client_id", CLIENT_ID)
             .expirationTime(Date.from(Instant.now().plusSeconds(secondsToAdd)))
             .build();
         SignedJWT signedJWT = new SignedJWT(new JWSHeader(HMAC_HS256.getAlg()), jwtClaimsSet);
-        signedJWT.sign(new MACSigner(JWT_SECRET));
+        signedJWT.sign(new MACSigner(secret));
         return signedJWT.serialize();
+    }
+
+    private Metrics reported401(HttpClient httpClient, String jwtToken) throws InterruptedException {
+        BehaviorSubject<Metrics> reported = BehaviorSubject.create();
+        FakeReporter reporter = getBean(FakeReporter.class);
+        reporter.setReportableHandler(reportable -> {
+            if (reportable instanceof Metrics metrics && metrics.getStatus() == 401) {
+                reported.onNext(metrics);
+            }
+        });
+        try {
+            TestObserver<Metrics> metrics = reported.firstElement().test();
+            httpClient
+                .rxRequest(GET, "/test")
+                .flatMap(request -> request.putHeader("Authorization", "Bearer " + jwtToken).rxSend())
+                .flatMapPublisher(response -> {
+                    assertThat(response.statusCode()).isEqualTo(401);
+                    return response.toFlowable();
+                })
+                .test()
+                .await()
+                .assertComplete()
+                .assertValue(body -> {
+                    assertUnauthorizedResponseBody(body.toString());
+                    return true;
+                })
+                .assertNoErrors();
+            wiremock.verify(0, getRequestedFor(urlPathEqualTo("/team")));
+
+            metrics.awaitDone(10, TimeUnit.SECONDS).assertComplete().assertValueCount(1);
+            return metrics.values().get(0);
+        } finally {
+            reporter.reset();
+        }
     }
 
     private void assert401unauthorized(Single<HttpClientResponse> httpClientResponse) throws InterruptedException {
