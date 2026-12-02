@@ -1,3 +1,10 @@
+## [8.1.6](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.5...8.1.6) (2026-12-02)
+
+
+### Bug Fixes
+
+* **jwt:** record the subscription when a token is only expired ([9c1678b](https://github.com/gravitee-io/gravitee-policy-jwt/commit/9c1678b21c6d28c09bd627da16f886731cd0027b))
+
 ## [8.1.5](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.4...8.1.5) (2026-12-01)
 
 
