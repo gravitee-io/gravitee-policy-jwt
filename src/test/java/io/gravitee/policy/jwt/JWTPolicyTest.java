@@ -39,6 +39,7 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +51,7 @@ import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimNames;
 import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.proc.BadJWTException;
 import com.nimbusds.jwt.proc.JWTProcessor;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.common.security.jwt.LazyJWT;
@@ -468,6 +470,84 @@ class JWTPolicyTest {
         );
 
         verify(metrics).setErrorMessage(MOCK_JOSE_EXCEPTION);
+        verify(metrics, never()).setApplicationId(any());
+        verify(metrics, never()).setPlanId(any());
+        verify(metrics, never()).setSubscriptionId(any());
+    }
+
+    @Test
+    void should_record_resolved_subscription_when_token_is_expired() throws BadJOSEException, JOSEException {
+        final Metrics metrics = mock(Metrics.class);
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getAll(HttpHeaderNames.AUTHORIZATION)).thenReturn(List.of("Bearer " + TOKEN));
+        when(request.headers()).thenReturn(headers);
+        when(jwtProcessorResolver.provide(ctx)).thenReturn(Maybe.just(jwtProcessor));
+        when(jwtProcessor.process(Mockito.<JWT>argThat(jwt -> TOKEN.equals(jwt.getParsedString())), isNull())).thenThrow(
+            new BadJWTException("Expired JWT")
+        );
+        when(ctx.request()).thenReturn(request);
+        when(ctx.metrics()).thenReturn(metrics);
+        when(ctx.getAttribute(ContextAttributes.ATTR_APPLICATION)).thenReturn("application-id");
+        when(ctx.getAttribute(ContextAttributes.ATTR_PLAN)).thenReturn("plan-id");
+        when(ctx.getAttribute(ContextAttributes.ATTR_SUBSCRIPTION_ID)).thenReturn("subscription-id");
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verify(metrics).setApplicationId("application-id");
+        verify(metrics).setPlanId("plan-id");
+        verify(metrics).setSubscriptionId("subscription-id");
+        verify(ctx).interruptWith(
+            argThat(failure -> {
+                assertEquals(HttpStatusCode.UNAUTHORIZED_401, failure.statusCode());
+                assertEquals(UNAUTHORIZED_MESSAGE, failure.message());
+                assertEquals(JWT_INVALID_TOKEN_KEY, failure.key());
+                return true;
+            })
+        );
+    }
+
+    @Test
+    void should_leave_subscription_unset_when_expired_token_has_no_resolved_application() throws BadJOSEException, JOSEException {
+        final Metrics metrics = mock(Metrics.class);
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getAll(HttpHeaderNames.AUTHORIZATION)).thenReturn(List.of("Bearer " + TOKEN));
+        when(request.headers()).thenReturn(headers);
+        when(jwtProcessorResolver.provide(ctx)).thenReturn(Maybe.just(jwtProcessor));
+        when(jwtProcessor.process(Mockito.<JWT>argThat(jwt -> TOKEN.equals(jwt.getParsedString())), isNull())).thenThrow(
+            new BadJWTException("Expired JWT")
+        );
+        when(ctx.request()).thenReturn(request);
+        when(ctx.metrics()).thenReturn(metrics);
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verify(metrics, never()).setApplicationId(any());
+        verify(metrics, never()).setPlanId(any());
+        verify(metrics, never()).setSubscriptionId(any());
+        verify(ctx).interruptWith(argThat(failure -> JWT_INVALID_TOKEN_KEY.equals(failure.key())));
+    }
+
+    @Test
+    void should_leave_subscription_unset_when_token_is_rejected_for_another_claim() throws BadJOSEException, JOSEException {
+        final Metrics metrics = mock(Metrics.class);
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(headers.getAll(HttpHeaderNames.AUTHORIZATION)).thenReturn(List.of("Bearer " + TOKEN));
+        when(request.headers()).thenReturn(headers);
+        when(jwtProcessorResolver.provide(ctx)).thenReturn(Maybe.just(jwtProcessor));
+        when(jwtProcessor.process(Mockito.<JWT>argThat(jwt -> TOKEN.equals(jwt.getParsedString())), isNull())).thenThrow(
+            new BadJWTException("JWT before use time")
+        );
+        when(ctx.request()).thenReturn(request);
+        when(ctx.metrics()).thenReturn(metrics);
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verify(metrics, never()).setApplicationId(any());
+        verify(metrics, never()).setPlanId(any());
+        verify(metrics, never()).setSubscriptionId(any());
     }
 
     @Test

@@ -19,6 +19,9 @@ import static io.gravitee.common.http.HttpStatusCode.INTERNAL_SERVER_ERROR_500;
 import static io.gravitee.common.http.HttpStatusCode.UNAUTHORIZED_401;
 import static io.gravitee.gateway.api.ExecutionContext.ATTR_API;
 import static io.gravitee.gateway.api.ExecutionContext.ATTR_USER;
+import static io.gravitee.gateway.reactive.api.context.ContextAttributes.ATTR_APPLICATION;
+import static io.gravitee.gateway.reactive.api.context.ContextAttributes.ATTR_PLAN;
+import static io.gravitee.gateway.reactive.api.context.ContextAttributes.ATTR_SUBSCRIPTION_ID;
 import static io.gravitee.reporter.api.http.SecurityType.JWT;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -30,6 +33,7 @@ import com.nimbusds.jose.proc.BadJOSEException;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.proc.BadJWTException;
 import com.nimbusds.jwt.proc.JWTProcessor;
 import io.gravitee.common.http.MediaType;
 import io.gravitee.common.security.jwt.LazyJWT;
@@ -92,6 +96,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     public static final String JWT_REVOKED = "JWT_REVOKED";
     public static final String JWT_POLICY_ERROR_KEY = "JWT_POLICY_ERROR";
     public static final String JWT_INSUFFICIENT_SCOPE = "JWT_INSUFFICIENT_SCOPE";
+
+    // Nimbus raises this message only after the signature has verified and exp is past.
+    private static final String EXPIRED_JWT_MESSAGE = "Expired JWT";
 
     // Error messages for RuntimeExceptions
     static final String ERROR_MSG_JWT_REVOKED = "JWT token has been revoked";
@@ -513,6 +520,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
                     jwtClaimsSet = extractJwtClaimsSet(ctx, jwt, jwtProcessor);
                 } catch (Exception exception) {
                     reportError(ctx, exception);
+                    if (isExpiredToken(exception)) {
+                        recordResolvedSubscription(ctx);
+                    }
                     return interruptUnauthorized(ctx, JWT_INVALID_TOKEN_KEY, exception);
                 }
 
@@ -547,6 +557,34 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
                 });
             })
             .toSingle();
+    }
+
+    private static boolean isExpiredToken(Throwable exception) {
+        for (Throwable current = exception; current != null; current = current.getCause()) {
+            if (current instanceof BadJWTException && EXPIRED_JWT_MESSAGE.equals(current.getMessage())) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void recordResolvedSubscription(BaseExecutionContext ctx) {
+        if (!(ctx instanceof HttpPlainExecutionContext httpCtx)) {
+            return;
+        }
+
+        String applicationId = httpCtx.getAttribute(ATTR_APPLICATION);
+        if (applicationId == null) {
+            return;
+        }
+
+        Metrics metrics = httpCtx.metrics();
+        metrics.setApplicationId(applicationId);
+        metrics.setPlanId(httpCtx.getAttribute(ATTR_PLAN));
+        metrics.setSubscriptionId(httpCtx.getAttribute(ATTR_SUBSCRIPTION_ID));
     }
 
     private JWTClaimsSet extractJwtClaimsSet(BaseExecutionContext ctx, LazyJWT jwt, JWTProcessor<SecurityContext> jwtProcessor)
