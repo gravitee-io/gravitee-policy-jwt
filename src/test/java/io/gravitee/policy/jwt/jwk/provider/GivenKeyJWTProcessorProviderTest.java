@@ -17,21 +17,33 @@ package io.gravitee.policy.jwt.jwk.provider;
 
 import static io.gravitee.policy.jwt.jwk.provider.DefaultJWTProcessorProvider.ATTR_INTERNAL_RESOLVED_PARAMETER;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.proc.BadJOSEException;
 import com.nimbusds.jose.proc.SecurityContext;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import com.nimbusds.jwt.proc.DefaultJWTProcessor;
 import com.nimbusds.jwt.proc.JWTProcessor;
+import io.gravitee.gateway.reactive.api.ExecutionWarn;
 import io.gravitee.gateway.reactive.api.context.base.BaseExecutionContext;
 import io.gravitee.policy.jwt.alg.Signature;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.jwt.jwk.AbstractJWKTest;
 import io.reactivex.rxjava3.observers.TestObserver;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Base64;
+import java.util.Date;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -130,6 +142,30 @@ class GivenKeyJWTProcessorProviderTest extends AbstractJWKTest {
             return true;
         });
         obs.assertNoErrors();
+    }
+
+    @Test
+    void shouldIgnoreAsymmetricMaterialWhenSignatureIsHmac() throws Exception {
+        KeyPair keyPair = generateKeyPair(2048, JWSAlgorithm.RS256);
+        String publicKey = toSSHPublicKeyFormat(keyPair.getPublic());
+        when(configuration.getSignature()).thenReturn(Signature.HMAC_HS256);
+        when(ctx.getInternalAttribute(ATTR_INTERNAL_RESOLVED_PARAMETER)).thenReturn(publicKey);
+
+        SignedJWT token = new SignedJWT(
+            new JWSHeader.Builder(JWSAlgorithm.HS256).build(),
+            new JWTClaimsSet.Builder().issuer("example.com").expirationTime(new Date(System.currentTimeMillis() + 60_000)).build()
+        );
+        token.sign(new MACSigner(publicKey.getBytes(StandardCharsets.UTF_8)));
+
+        final GivenKeyJWTProcessorProvider cut = new GivenKeyJWTProcessorProvider(configuration);
+        final TestObserver<JWTProcessor<SecurityContext>> obs = cut.provide(ctx).test();
+
+        obs.assertComplete();
+        obs.assertValue(processor -> {
+            assertThrows(BadJOSEException.class, () -> processor.process(token.serialize(), null));
+            return true;
+        });
+        verify(ctx).warnWith(argThat((ExecutionWarn warn) -> "JWT_INVALID_KEY".equals(warn.key())));
     }
 
     @Test

@@ -21,6 +21,7 @@ import com.nimbusds.jose.jwk.OctetSequenceKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
+import io.gravitee.policy.jwt.utils.JWKBuilder;
 import io.gravitee.policy.v3.jwt.jwks.JWKSourceResolver;
 import io.gravitee.policy.v3.jwt.resolver.SignatureKeyResolver;
 import java.text.ParseException;
@@ -34,7 +35,10 @@ public class MACJWKSourceResolver<C extends SecurityContext> implements JWKSourc
 
     private final JWK jwk;
 
-    private MACJWKSourceResolver(String secretKey) {
+    private MACJWKSourceResolver(String secretKey) throws ParseException {
+        if (secretKey == null || JWKBuilder.readsAsAsymmetricPublicKey(secretKey)) {
+            throw new ParseException("Invalid key", 0);
+        }
         this.jwk = new OctetSequenceKey.Builder(secretKey.getBytes()).build();
     }
 
