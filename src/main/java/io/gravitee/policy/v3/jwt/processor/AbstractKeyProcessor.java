@@ -78,11 +78,11 @@ public abstract class AbstractKeyProcessor<C extends SecurityContext> implements
     }
 
     public JWTClaimsSet invalidate(String token) {
-        return validator.invalidate(token);
+        return validator.invalidate(jwkSourceResolver.claimsCacheScope(), token);
     }
 
     private JWTClaimsSet computeClaimsSet(JWTProcessor jwtProcessor, String token) throws BadJOSEException, JOSEException {
-        return validator.extract(jwtProcessor, token);
+        return validator.extract(jwkSourceResolver.claimsCacheScope(), jwtProcessor, token);
     }
 
     abstract JWSKeySelector<C> jwsKeySelector(JWKSource<C> jwkSource, Signature signature);
