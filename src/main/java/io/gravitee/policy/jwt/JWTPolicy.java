@@ -58,6 +58,7 @@ import io.gravitee.policy.jwt.revocation.RevocationChecker;
 import io.gravitee.policy.jwt.revocation.RevocationCheckerFactory;
 import io.gravitee.policy.jwt.utils.ClaimPathResolver;
 import io.gravitee.policy.jwt.utils.TokenExtractor;
+import io.gravitee.policy.processing.ClaimsCacheScope;
 import io.gravitee.policy.processing.JWTClaimsSetValidator;
 import io.gravitee.policy.v3.jwt.JWTPolicyV3;
 import io.gravitee.reporter.api.v4.metric.Metrics;
@@ -544,7 +545,7 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
                                     confirmationMethodValidation.getCertificateBoundThumbprint()
                                 )
                             ) {
-                                jwtClaimsSetValidator.invalidate(jwt);
+                                jwtClaimsSetValidator.invalidate(ClaimsCacheScope.ofProcessor(jwtProcessor), jwt);
                                 return interruptUnauthorized(
                                     httpPlainExecutionContext,
                                     JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT,
@@ -590,7 +591,7 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
             this.jwtClaimsSetValidator = JWTClaimsSetValidator.create(ctx);
         }
 
-        return jwtClaimsSetValidator.extract(jwtProcessor, jwt);
+        return jwtClaimsSetValidator.extract(ClaimsCacheScope.ofProcessor(jwtProcessor), jwtProcessor, jwt);
     }
 
     private void setAuthContextInfos(BaseExecutionContext ctx, LazyJWT jwt, JWTClaimsSet claims) {

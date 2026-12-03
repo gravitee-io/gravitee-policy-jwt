@@ -59,6 +59,14 @@ class JWTClaimsSetValidatorTest {
     @Mock
     private JWTProcessor<SecurityContext> jwtProcessor;
 
+    private ClaimsCacheScope scope() {
+        return ClaimsCacheScope.ofProcessor(jwtProcessor);
+    }
+
+    private JWTClaimsSetValidator.CacheKey cacheKey(String token) {
+        return new JWTClaimsSetValidator.CacheKey(scope(), token);
+    }
+
     @BeforeEach
     void setUp() {
         org.mockito.Mockito.lenient()
@@ -79,12 +87,12 @@ class JWTClaimsSetValidatorTest {
         JWTClaimsSetValidator validator = JWTClaimsSetValidator.create(ctx);
         JWTClaimsSet expectedClaimSet = mockJwtClaimsSetProcessing(FAKE_SIGNED_JWT_STRING_TOKEN);
 
-        JWTClaimsSet result = validator.extract(jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
+        JWTClaimsSet result = validator.extract(scope(), jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
 
         assertThat(result).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(FAKE_SIGNED_JWT_STRING_TOKEN, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(FAKE_SIGNED_JWT_STRING_TOKEN), expectedClaimSet));
     }
 
     @Test
@@ -93,22 +101,22 @@ class JWTClaimsSetValidatorTest {
         JWTClaimsSetValidator validator = JWTClaimsSetValidator.create(ctx);
         JWTClaimsSet expectedClaimSet = mockJwtClaimsSetProcessing(FAKE_SIGNED_JWT_STRING_TOKEN);
 
-        JWTClaimsSet firstClaimsSet = validator.extract(jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
+        JWTClaimsSet firstClaimsSet = validator.extract(scope(), jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
 
         assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(FAKE_SIGNED_JWT_STRING_TOKEN, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(FAKE_SIGNED_JWT_STRING_TOKEN), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
 
         // When doing a second call
-        JWTClaimsSet result = validator.extract(jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
+        JWTClaimsSet result = validator.extract(scope(), jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
 
         // Then processing should not have been called again
-        assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
+        assertThat(result).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(FAKE_SIGNED_JWT_STRING_TOKEN, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(FAKE_SIGNED_JWT_STRING_TOKEN), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
     }
 
@@ -120,22 +128,22 @@ class JWTClaimsSetValidatorTest {
         String immediatlyExpiredToken = JWTTokenGenerator.createValidSignedToken(-30 * 1000L).serialize();
         JWTClaimsSet expectedClaimSet = mockJwtClaimsSetProcessing(immediatlyExpiredToken);
 
-        JWTClaimsSet firstClaimsSet = validator.extract(jwtProcessor, new LazyJWT(immediatlyExpiredToken));
+        JWTClaimsSet firstClaimsSet = validator.extract(scope(), jwtProcessor, new LazyJWT(immediatlyExpiredToken));
 
         assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(immediatlyExpiredToken, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(immediatlyExpiredToken), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
 
         // When doing a second call
-        JWTClaimsSet result = validator.extract(jwtProcessor, new LazyJWT(immediatlyExpiredToken));
+        JWTClaimsSet result = validator.extract(scope(), jwtProcessor, new LazyJWT(immediatlyExpiredToken));
 
         // Then processing should have been called again
-        assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
+        assertThat(result).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(immediatlyExpiredToken, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(immediatlyExpiredToken), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
     }
 
@@ -147,22 +155,22 @@ class JWTClaimsSetValidatorTest {
         String immediatlyExpiredToken = JWTTokenGenerator.createValidSignedToken(-100 * 1000L).serialize();
         JWTClaimsSet expectedClaimSet = mockJwtClaimsSetProcessing(immediatlyExpiredToken);
 
-        JWTClaimsSet firstClaimsSet = validator.extract(jwtProcessor, new LazyJWT(immediatlyExpiredToken));
+        JWTClaimsSet firstClaimsSet = validator.extract(scope(), jwtProcessor, new LazyJWT(immediatlyExpiredToken));
 
         assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(immediatlyExpiredToken, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(immediatlyExpiredToken), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
 
         // When doing a second call
-        JWTClaimsSet result = validator.extract(jwtProcessor, new LazyJWT(immediatlyExpiredToken));
+        JWTClaimsSet result = validator.extract(scope(), jwtProcessor, new LazyJWT(immediatlyExpiredToken));
 
         // Then processing should have been called again
-        assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
+        assertThat(result).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(immediatlyExpiredToken, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(immediatlyExpiredToken), expectedClaimSet));
         verify(jwtProcessor, times(2)).process(any(JWT.class), any());
     }
 
@@ -172,16 +180,16 @@ class JWTClaimsSetValidatorTest {
         JWTClaimsSetValidator validator = JWTClaimsSetValidator.create(ctx);
         JWTClaimsSet expectedClaimSet = mockJwtClaimsSetProcessing(FAKE_SIGNED_JWT_STRING_TOKEN);
 
-        JWTClaimsSet firstClaimsSet = validator.extract(jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
+        JWTClaimsSet firstClaimsSet = validator.extract(scope(), jwtProcessor, new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
 
         assertThat(firstClaimsSet).isEqualTo(expectedClaimSet);
         assertThat(validator.validClaimsSetCache.entrySet())
             .hasSize(1)
-            .containsExactly(Map.entry(FAKE_SIGNED_JWT_STRING_TOKEN, expectedClaimSet));
+            .containsExactly(Map.entry(cacheKey(FAKE_SIGNED_JWT_STRING_TOKEN), expectedClaimSet));
         verify(jwtProcessor, times(1)).process(any(JWT.class), any());
 
         // When doing a second call
-        JWTClaimsSet result = validator.invalidate(new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
+        JWTClaimsSet result = validator.invalidate(scope(), new LazyJWT(FAKE_SIGNED_JWT_STRING_TOKEN));
 
         // Then
         assertThat(result).isSameAs(firstClaimsSet);
