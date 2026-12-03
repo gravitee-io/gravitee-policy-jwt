@@ -1,3 +1,10 @@
+## [7.0.8](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.7...7.0.8) (2026-12-03)
+
+
+### Bug Fixes
+
+* **jwt:** refine validated claims caching ([8f79e8c](https://github.com/gravitee-io/gravitee-policy-jwt/commit/8f79e8c0ff2109c0f9b0e0e511c15cf1ece9c448))
+
 ## [7.0.7](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.6...7.0.7) (2026-12-03)
 
 
