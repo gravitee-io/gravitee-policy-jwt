@@ -23,6 +23,7 @@ import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_JWT;
 import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_JWT_CLAIMS;
 import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_OAUTH_CLIENT_ID;
 import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_TOKEN;
+import static io.gravitee.policy.jwt.JWTPolicy.JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_INVALID_TOKEN_KEY;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_MISSING_TOKEN_KEY;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_REVOKED;
@@ -39,6 +40,7 @@ import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -211,6 +213,67 @@ class JWTPolicyTest {
         obs.assertComplete();
 
         verifyMetricsAttributesAndHeaders(metrics, headers, CLIENT_ID, STANDARD_SUBJECT);
+    }
+
+    @Test
+    void should_apply_the_cache_per_processor() throws BadJOSEException, JOSEException {
+        final JWTProcessor<SecurityContext> secondJwtProcessor = mock(JWTProcessor.class);
+        stubTwoRequestsWithTheSameToken(jwtProcessor, secondJwtProcessor);
+        when(secondJwtProcessor.process(any(JWT.class), isNull())).thenThrow(new BadJOSEException(MOCK_JOSE_EXCEPTION));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertComplete();
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verify(secondJwtProcessor).process(any(JWT.class), isNull());
+        verify(ctx).interruptWith(
+            argThat(failure -> HttpStatusCode.UNAUTHORIZED_401 == failure.statusCode() && JWT_INVALID_TOKEN_KEY.equals(failure.key()))
+        );
+    }
+
+    @Test
+    void should_serve_a_known_token_from_the_cache() throws BadJOSEException, JOSEException {
+        stubTwoRequestsWithTheSameToken(jwtProcessor, jwtProcessor);
+
+        cut.onRequest(ctx).test().assertComplete();
+        cut.onRequest(ctx).test().assertComplete();
+
+        verify(jwtProcessor, times(1)).process(any(JWT.class), isNull());
+    }
+
+    @Test
+    void should_verify_a_token_again_after_it_was_refused_for_its_certificate_thumbprint() throws BadJOSEException, JOSEException {
+        stubTwoRequestsWithTheSameToken(jwtProcessor, jwtProcessor);
+        JWTPolicyConfiguration.ConfirmationMethodValidation confirmationMethod = new JWTPolicyConfiguration.ConfirmationMethodValidation();
+        confirmationMethod.getCertificateBoundThumbprint().setEnabled(true);
+        when(configuration.getConfirmationMethodValidation()).thenReturn(confirmationMethod);
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verify(ctx, times(2)).interruptWith(argThat(failure -> JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT.equals(failure.key())));
+        verify(jwtProcessor, times(2)).process(any(JWT.class), isNull());
+    }
+
+    private void stubTwoRequestsWithTheSameToken(JWTProcessor<SecurityContext> first, JWTProcessor<SecurityContext> second)
+        throws BadJOSEException, JOSEException {
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        final JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
+            .issuer(ISSUER)
+            .subject(STANDARD_SUBJECT)
+            .claim(CONTEXT_ATTRIBUTE_CLIENT_ID, CLIENT_ID)
+            .expirationTime(new Date(System.currentTimeMillis() + 3600000))
+            .build();
+        when(headers.getAll(HttpHeaderNames.AUTHORIZATION)).thenReturn(List.of("Bearer " + TOKEN));
+        when(request.headers()).thenReturn(headers);
+        when(ctx.request()).thenReturn(request);
+        final Metrics metrics = mock(Metrics.class);
+        lenient().when(ctx.metrics()).thenReturn(metrics);
+        lenient().when(ctx.getAttribute(CONTEXT_ATTRIBUTE_OAUTH_CLIENT_ID)).thenReturn(CLIENT_ID);
+        lenient().when(ctx.getAttribute(ATTR_USER)).thenReturn(STANDARD_SUBJECT);
+        when(jwtProcessorResolver.provide(ctx)).thenReturn(Maybe.just(first), Maybe.just(second));
+        when(first.process(any(JWT.class), isNull())).thenReturn(claimsSet);
     }
 
     @Test

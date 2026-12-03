@@ -21,6 +21,7 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.el.TemplateEngine;
+import io.gravitee.policy.processing.ClaimsCacheScope;
 import io.gravitee.policy.v3.jwt.jwks.retriever.ResourceRetriever;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -43,6 +44,7 @@ public class URLJWKSourceResolver<C extends SecurityContext> implements JWKSourc
 
     private final URL jwksUrl;
     private final ResourceRetriever resourceRetriever;
+    private final ClaimsCacheScope claimsCacheScope;
 
     static final ConcurrentHashMap<String, CachedJWKSource> cache = new ConcurrentHashMap<>();
 
@@ -50,6 +52,12 @@ public class URLJWKSourceResolver<C extends SecurityContext> implements JWKSourc
         throws MalformedURLException {
         this.jwksUrl = new URL(templateEngine.getValue(url, String.class));
         this.resourceRetriever = resourceRetriever;
+        this.claimsCacheScope = ClaimsCacheScope.ofKeySource(jwksUrl.toString());
+    }
+
+    @Override
+    public ClaimsCacheScope claimsCacheScope() {
+        return claimsCacheScope;
     }
 
     @Override

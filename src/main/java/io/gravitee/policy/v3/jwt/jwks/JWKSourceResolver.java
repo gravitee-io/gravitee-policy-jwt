@@ -17,6 +17,7 @@ package io.gravitee.policy.v3.jwt.jwks;
 
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
+import io.gravitee.policy.processing.ClaimsCacheScope;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -25,4 +26,9 @@ import java.util.concurrent.CompletableFuture;
  */
 public interface JWKSourceResolver<C extends SecurityContext> {
     CompletableFuture<JWKSource<C>> resolve();
+
+    /** Cache scope of the claims verified with this resolver. */
+    default ClaimsCacheScope claimsCacheScope() {
+        return ClaimsCacheScope.NONE;
+    }
 }
