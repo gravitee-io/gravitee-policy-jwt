@@ -289,6 +289,13 @@ policy:
 
 ## Changelog
 
+#### [8.1.7](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.6...8.1.7) (2026-12-03)
+
+
+##### Bug Fixes
+
+* **jwt:** validate gateway key material ([7398d4f](https://github.com/gravitee-io/gravitee-policy-jwt/commit/7398d4f52afee71fe25f5a5cd1d817efad60d847))
+
 #### [8.1.6](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.5...8.1.6) (2026-12-02)
 
 
