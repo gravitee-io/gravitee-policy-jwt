@@ -289,6 +289,13 @@ policy:
 
 ## Changelog
 
+#### [8.1.8](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.7...8.1.8) (2026-12-03)
+
+
+##### Bug Fixes
+
+* **jwt:** refine validated claims caching ([aaf5383](https://github.com/gravitee-io/gravitee-policy-jwt/commit/aaf5383e1710249a6111856e950fc97335f27b1e))
+
 #### [8.1.7](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.6...8.1.7) (2026-12-03)
 
 
