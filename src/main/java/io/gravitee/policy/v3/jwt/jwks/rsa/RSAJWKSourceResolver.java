@@ -23,6 +23,7 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import io.gravitee.policy.jwt.utils.PublicKeyHelper;
+import io.gravitee.policy.processing.ClaimsCacheScope;
 import io.gravitee.policy.v3.jwt.jwks.JWKSourceResolver;
 import io.gravitee.policy.v3.jwt.resolver.SignatureKeyResolver;
 import java.security.interfaces.RSAPublicKey;
@@ -36,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 public class RSAJWKSourceResolver<C extends SecurityContext> implements JWKSourceResolver<C> {
 
     private final JWK jwk;
+    private final ClaimsCacheScope claimsCacheScope;
 
     private RSAJWKSourceResolver(String publicKey) {
         RSAPublicKey rsaPublicKey = null;
@@ -52,10 +54,16 @@ public class RSAJWKSourceResolver<C extends SecurityContext> implements JWKSourc
         }
 
         this.jwk = new RSAKey.Builder(rsaPublicKey).build();
+        this.claimsCacheScope = ClaimsCacheScope.ofKeySource(publicKey);
     }
 
     public RSAJWKSourceResolver(SignatureKeyResolver publicKeyResolver) throws ParseException {
         this(publicKeyResolver.resolve());
+    }
+
+    @Override
+    public ClaimsCacheScope claimsCacheScope() {
+        return claimsCacheScope;
     }
 
     @Override
