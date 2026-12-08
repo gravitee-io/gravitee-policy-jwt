@@ -165,11 +165,11 @@
         "audiences": {
             "type": "array",
             "title": "Audiences",
-            "description": "Accept only tokens issued for one of these audiences: the token's 'aud' claim must contain at least one of them. Leave empty to accept any audience. Set it whenever protected resource metadata is advertised, typically to the resource URL, so a token issued for another resource of the same authorization server is refused.",
+            "description": "Accept only tokens whose 'aud' claim contains at least one of these values. Use the value your authorization server puts in 'aud' for this API, which is not always the API URL. Leave empty to accept any audience.",
             "items": {
                 "type": "string",
                 "title": "Audience",
-                "minLength": 1
+                "pattern": "\\S"
             }
         },
         "protectedResourceMetadata": {
@@ -179,7 +179,7 @@
             "properties": {
                 "authorizationServers": {
                     "title": "Authorization servers",
-                    "description": "Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. Tokens whose 'iss' claim is not one of these values are rejected. Leave empty to serve no metadata document and accept any issuer.",
+                    "description": "Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. On an MCP Proxy API, no subscription is then required and the token's 'iss' claim must be one of these values. Leave empty to serve no metadata document.",
                     "type": "array",
                     "items": {
                         "type": "string"

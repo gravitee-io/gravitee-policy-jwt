@@ -313,7 +313,7 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     }
 
     /**
-     * The configured issuers, blank entries dropped, so the same list gates the feature and lands in the
+     * The configured issuers, blank entries dropped, so the same list gates the feature, restricts the iss claim and lands in the
      * document - an empty issuer must not open the gate and then be advertised.
      */
     private List<String> authorizationServers() {
@@ -428,16 +428,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         );
     }
 
-    /**
-     * The configured authorization servers are advertised as the issuers that mint valid tokens for this
-     * resource, so a token from any other issuer is refused - even when its signature verifies, since a JWKS
-     * (a multi-tenant one, say) can sign for issuers this API never trusted. This check matters most on an
-     * MCP proxy, where advertising them also lifts the subscription check that used to bind the token to a
-     * known application. Issuers compare exactly, as RFC 8414 §3.3 requires.
-     */
+    // With no subscription to tie the token to an application, the listed issuers do. RFC 9068 §4: exact match.
     private Single<JWTClaimsSet> validateIssuer(BaseExecutionContext ctx, JWTClaimsSet claims) {
-        List<String> issuers = authorizationServers();
-        if (issuers.isEmpty() || issuers.contains(claims.getIssuer())) {
+        if (requireSubscription(ctx) || authorizationServers().contains(claims.getIssuer())) {
             return Single.just(claims);
         }
         RuntimeException cause = new RuntimeException(ERROR_MSG_UNTRUSTED_ISSUER);
@@ -445,30 +438,15 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         return interruptUnauthorized(ctx, JWT_UNTRUSTED_ISSUER, cause);
     }
 
-    /**
-     * Restricts the plan to tokens issued for this resource: when audiences are configured, the token's
-     * {@code aud} must carry at least one of them (RFC 7519 §4.1.3), so a token the same client obtained
-     * for another resource of the same authorization server is refused.
-     */
+    // Unlike authorizationServers(), no entry is filtered out: every configured entry restricts the plan.
     private Single<JWTClaimsSet> validateAudience(BaseExecutionContext ctx, JWTClaimsSet claims) {
-        List<String> audiences = audiences();
-        if (audiences.isEmpty() || claims.getAudience().stream().anyMatch(audiences::contains)) {
+        List<String> audiences = configuration.getAudiences();
+        if (audiences == null || audiences.isEmpty() || claims.getAudience().stream().anyMatch(audiences::contains)) {
             return Single.just(claims);
         }
         RuntimeException cause = new RuntimeException(ERROR_MSG_INVALID_AUDIENCE);
         reportError(ctx, cause);
         return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
-    }
-
-    private List<String> audiences() {
-        if (configuration.getAudiences() == null) {
-            return List.of();
-        }
-        return configuration
-            .getAudiences()
-            .stream()
-            .filter(audience -> audience != null && !audience.isBlank())
-            .toList();
     }
 
     private Single<JWTClaimsSet> validateScopes(BaseExecutionContext ctx, JWTClaimsSet claims) {
