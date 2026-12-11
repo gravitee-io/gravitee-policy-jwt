@@ -116,6 +116,11 @@ Strikethrough text indicates that a version is deprecated.
 #### System proxy
 If the option useSystemProxy is checked, proxy information will be read from JVM_OPTS, or from the gravitee.yml file if JVM_OPTS is not set.
 
+#### TLS
+When the JWKS URL (or the revocation list URL) uses `https`, the server certificate is validated against the gateway's default JVM trust store.
+If your identity provider uses a certificate signed by an internal CA, configure a trust store (PEM, JKS or PKCS#12, as a file path on the gateway or inline content) under `ssl.trustStore` (`revocationCheck.ssl.trustStore` for the revocation list).
+`ssl.trustAll` accepts any certificate without validating it. It is off by default, not recommended, and logs a warning when enabled.
+
 #### Gateway keys
 If the JWKS resolver is set to GATEWAY_KEYS then keys will be read from JVM_OPTS, or from the gravitee.yml file if JVM_OPTS is not set.
 
@@ -161,6 +166,7 @@ policy:
 | Resolver parameter<br>`resolverParameter`| string|  | | Set the signature key GIVEN_KEY or a JWKS_URL following selected resolver (support EL).|
 | Revocation Check<br>`revocationCheck`| object|  | | Define revocation check details. If enabled, will check the configured claim of the token against a cached revocation list and deny if a match is found. Disabled by default.<br/>See "Revocation Check" section.|
 | Signature<br>`signature`| enum (string)| ✅| `RSA_RS256`| Define how the JSON Web Token must be signed.<br>Values: `RSA_RS256` `RSA_RS384` `RSA_RS512` `HMAC_HS256` `HMAC_HS384` `HMAC_HS512`|
+| JWKS URL TLS<br>`ssl`| object|  | | How the certificate of an https JWKS URL is validated. Only applies when the resolver is JWKS_URL.<br/>See "JWKS URL TLS" section.|
 | Token Type Validation<br>`tokenTypValidation`| object|  | | Define the token type to validate. When disabled (the default), the typ header is not validated.<br/>See "Token Type Validation" section.|
 | Use system proxy<br>`useSystemProxy`| boolean|  | | Use system proxy (make sense only when resolver is set to JWKS_URL)|
 | User claim<br>`userClaim`| string|  | `sub`| Claim where the user can be extracted|
@@ -193,6 +199,7 @@ policy:
 | Revocation list request timeout<br>`requestTimeout`| integer|  | `2000`| The request timeout in milliseconds for retrieving the revocation list. Default is 2000.|
 | Revocation claim<br>`revocationClaim`| string|  | `jti`| The string claim which will be checked against the revocation list. Default is 'jti'.|
 | Revocation list URL<br>`revocationListUrl`| string|  | | The URL of the revocation list including protocol, should return a new line seperated list of strings, content type text/plain. No default is provided, required if enabled.|
+| Revocation list TLS<br>`ssl`| object|  | | How the certificate of an https revocation list URL is validated.<br/>See "Revocation list TLS" section.|
 | Revocation list use system proxy<br>`useSystemProxy`| boolean|  | | If should use system proxy for revocation list requests. Default is false.|
 
 
@@ -230,6 +237,88 @@ policy:
 | Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Description  |
 |:----------------------|:-----------------------|:----------:|:-------------|
 | Token value<br>`value`| string<br>`[1, +Inf]`| ✅| Token value which will be added to Authorization header in format 'bearer <token value>'|
+
+
+#### Revocation list TLS (Object)
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Trust all certificates<br>`trustAll`| boolean|  | | Accept any server certificate, without validating it. Not recommended: configure a trust store instead. A warning is logged when enabled. Default is false.|
+| Trust store<br>`trustStore`| object|  | | Used to validate the server certificate, for example when it is signed by an internal CA. By default, the gateway's JVM trust store is used.<br/>See "Trust store" section.|
+
+
+#### Trust store (Object)
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Description  |
+|:----------------------|:-----------------------|:----------:|:-------------|
+| Type<br>`type`| object| ✅| Type of Trust store<br>Values: `NONE` `PEM` `JKS` `PKCS12`|
+
+
+#### Trust store: Default (JVM trust store) `type = "NONE"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| No properties | | | | | | | 
+
+#### Trust store: PEM `type = "PEM"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The CA certificate(s) in PEM format.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
+
+
+#### Trust store: Java Trust Store (.jks) `type = "JKS"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The trust store file, base64-encoded.|
+| Password<br>`password`| string|  | | Password of the trust store.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
+
+
+#### Trust store: PKCS#12 (.p12) / PFX (.pfx) `type = "PKCS12"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The trust store file, base64-encoded.|
+| Password<br>`password`| string|  | | Password of the trust store.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
+
+
+#### JWKS URL TLS (Object)
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Trust all certificates<br>`trustAll`| boolean|  | | Accept any server certificate, without validating it. Not recommended: configure a trust store instead. A warning is logged when enabled. Default is false.|
+| Trust store<br>`trustStore`| object|  | | Used to validate the server certificate, for example when it is signed by an internal CA. By default, the gateway's JVM trust store is used.<br/>See "Trust store" section.|
+
+
+#### Trust store (Object)
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Description  |
+|:----------------------|:-----------------------|:----------:|:-------------|
+| Type<br>`type`| object| ✅| Type of Trust store<br>Values: `NONE` `PEM` `JKS` `PKCS12`|
+
+
+#### Trust store: Default (JVM trust store) `type = "NONE"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| No properties | | | | | | | 
+
+#### Trust store: PEM `type = "PEM"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The CA certificate(s) in PEM format.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
+
+
+#### Trust store: Java Trust Store (.jks) `type = "JKS"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The trust store file, base64-encoded.|
+| Password<br>`password`| string|  | | Password of the trust store.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
+
+
+#### Trust store: PKCS#12 (.p12) / PFX (.pfx) `type = "PKCS12"` 
+| Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
+|:----------------------|:-----------------------|:----------:|:---------|:-------------|
+| Content<br>`content`| string|  | | The trust store file, base64-encoded.|
+| Password<br>`password`| string|  | | Password of the trust store.|
+| Path<br>`path`| string|  | | Path to the trust store file on the gateway. Takes precedence over the content.|
 
 
 #### Token Type Validation (Object)

@@ -55,6 +55,9 @@ public class RevocationCheckConfiguration {
     @Setter
     private AuthConfiguration auth = new AuthConfiguration();
 
+    @Setter
+    private SslConfiguration ssl = new SslConfiguration();
+
     public RevocationCheckConfiguration(
         boolean enabled,
         String revocationClaim,

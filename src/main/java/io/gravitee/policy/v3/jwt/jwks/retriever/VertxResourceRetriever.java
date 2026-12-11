@@ -18,6 +18,8 @@ package io.gravitee.policy.v3.jwt.jwks.retriever;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.node.vertx.proxy.VertxProxyOptionsUtils;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
+import io.gravitee.policy.jwt.contentretriever.vertx.HttpClientTls;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
@@ -40,7 +42,6 @@ import org.slf4j.LoggerFactory;
 public class VertxResourceRetriever implements ResourceRetriever {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(VertxResourceRetriever.class);
-    private static final String HTTPS_SCHEME = "https";
 
     private final Vertx vertx;
     private final Configuration configuration;
@@ -49,6 +50,7 @@ public class VertxResourceRetriever implements ResourceRetriever {
     private final int connectTimeout;
     private final long requestTimeout;
     private final boolean followRedirects;
+    private final SslConfiguration ssl;
 
     public VertxResourceRetriever(final Vertx vertx, Configuration configuration, RetrieveOptions options) {
         this.vertx = vertx;
@@ -57,6 +59,7 @@ public class VertxResourceRetriever implements ResourceRetriever {
         this.connectTimeout = options.getConnectTimeout();
         this.requestTimeout = options.getRequestTimeout();
         this.followRedirects = options.isFollowRedirects();
+        this.ssl = options.getSsl();
     }
 
     @Override
@@ -76,8 +79,10 @@ public class VertxResourceRetriever implements ResourceRetriever {
             }
         }
 
-        if (HTTPS_SCHEME.equalsIgnoreCase(url.getProtocol())) {
-            options.setSsl(true).setTrustAll(true);
+        try {
+            HttpClientTls.apply(options, ssl, url);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
         }
 
         HttpClient httpClient = vertx.createHttpClient(options);

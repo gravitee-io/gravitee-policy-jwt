@@ -19,6 +19,7 @@ import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.node.vertx.proxy.VertxProxyOptionsUtils;
 import io.gravitee.policy.jwt.configuration.AuthConfiguration;
 import io.gravitee.policy.jwt.configuration.SecurityType;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.contentretriever.vertx.authentication.AuthenticationHandler;
@@ -42,7 +43,6 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class VertxContentRetriever implements ContentRetriever {
 
-    private static final String HTTPS_SCHEME = "https";
     private static final int MAX_RESPONSE_SIZE = 5_242_880; // 5MB
 
     private final Vertx vertx;
@@ -52,6 +52,7 @@ public class VertxContentRetriever implements ContentRetriever {
     private final int connectTimeout;
     private final long requestTimeout;
     private final boolean followRedirects;
+    private final SslConfiguration ssl;
     private final AuthenticationHandler authHandler;
 
     public VertxContentRetriever(
@@ -66,6 +67,7 @@ public class VertxContentRetriever implements ContentRetriever {
         this.connectTimeout = options.getConnectTimeout();
         this.requestTimeout = options.getRequestTimeout();
         this.followRedirects = options.isFollowRedirects();
+        this.ssl = options.getSsl();
         this.authHandler = createAuthHandler(authConfiguration);
     }
 
@@ -78,7 +80,13 @@ public class VertxContentRetriever implements ContentRetriever {
             return Single.error(new MalformedURLException("Invalid url " + UrlRedactor.redact(url)));
         }
 
-        HttpClient httpClient = buildHttpClient(finalURL);
+        final HttpClient httpClient;
+        try {
+            httpClient = buildHttpClient(finalURL);
+        } catch (IllegalArgumentException e) {
+            // An invalid TLS configuration fails the retrieval instead of throwing.
+            return Single.error(e);
+        }
         final RequestOptions requestOptions = buildRequestOptions(finalURL);
 
         return httpClient
@@ -131,9 +139,7 @@ public class VertxContentRetriever implements ContentRetriever {
             }
         }
 
-        if (HTTPS_SCHEME.equalsIgnoreCase(url.getProtocol())) {
-            options.setSsl(true).setTrustAll(true);
-        }
+        HttpClientTls.apply(options, ssl, url);
 
         return vertx.createHttpClient(options);
     }

@@ -48,6 +48,7 @@ public final class RevocationCheckerFactory {
                 .requestTimeout(configuration.getRequestTimeout())
                 .useSystemProxy(configuration.isUseSystemProxy())
                 .followRedirects(configuration.isFollowRedirects())
+                .ssl(configuration.getSsl())
                 .build(),
             configuration.getAuth()
         );
@@ -57,7 +58,8 @@ public final class RevocationCheckerFactory {
         RevocationCache cache = new RevocationCache(
             configuration.getRevocationListUrl(),
             configuration.getRefreshInterval(),
-            contentRetriever
+            contentRetriever,
+            configuration.getSsl()
         );
 
         cache
