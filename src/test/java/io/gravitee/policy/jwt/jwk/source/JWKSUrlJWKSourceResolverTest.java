@@ -38,9 +38,11 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.policy.jwt.alg.Signature;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.jwk.AbstractJWKTest;
+import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver.CacheKey;
 import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver.ResolutionException;
 import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver.RetrievalKey;
 import io.gravitee.policy.v3.jwt.jwks.retriever.RetrieveOptions;
@@ -128,7 +130,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         final TestObserver<Void> obs = resolver.initialize().test();
         obs.assertComplete();
 
-        final CachedJWKSource<SecurityContext> cachedJWKSource = JWKSUrlJWKSourceResolver.cache.get(jwksUrl);
+        final CachedJWKSource<SecurityContext> cachedJWKSource = JWKSUrlJWKSourceResolver.cache.get(cacheKeyOf(jwksUrl));
         assertNotNull(cachedJWKSource);
         assertNotNull(cachedJWKSource.getCacheDateTime());
     }
@@ -159,7 +161,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         cut.initialize().test().assertComplete();
 
         verify(contentRetriever, times(2)).retrieve(jwksUrl);
-        assertNotNull(JWKSUrlJWKSourceResolver.cache.get(jwksUrl));
+        assertNotNull(JWKSUrlJWKSourceResolver.cache.get(cacheKeyOf(jwksUrl)));
         assertThat(JWKSUrlJWKSourceResolver.failures).doesNotContainKey(keyOf(jwksUrl));
     }
 
@@ -193,7 +195,8 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
             Arguments.of(RetrieveOptions.builder().connectTimeout(500).build(), RetrieveOptions.builder().connectTimeout(5000).build()),
             Arguments.of(RetrieveOptions.builder().requestTimeout(500L).build(), RetrieveOptions.builder().requestTimeout(5000L).build()),
             Arguments.of(RetrieveOptions.builder().useSystemProxy(false).build(), RetrieveOptions.builder().useSystemProxy(true).build()),
-            Arguments.of(RetrieveOptions.builder().followRedirects(false).build(), RetrieveOptions.builder().followRedirects(true).build())
+            Arguments.of(RetrieveOptions.builder().followRedirects(false).build(), RetrieveOptions.builder().followRedirects(true).build()),
+            Arguments.of(RetrieveOptions.builder().build(), RetrieveOptions.builder().ssl(trustAll()).build())
         );
     }
 
@@ -520,7 +523,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         when(jwkSource.get(jwkSelector, null)).thenReturn(jwkList);
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(true);
         when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.never());
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
 
         assertEquals(jwkList, cut.get(jwkSelector, null));
         testScheduler.triggerActions();
@@ -535,7 +538,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
 
         verify(contentRetriever, times(2)).retrieve(jwksUrl);
         assertThat(JWKSUrlJWKSourceResolver.failures).isEmpty();
-        assertThat(JWKSUrlJWKSourceResolver.cache).containsEntry(jwksUrl, jwkSource);
+        assertThat(JWKSUrlJWKSourceResolver.cache).containsEntry(cacheKeyOf(jwksUrl), jwkSource);
     }
 
     @Test
@@ -575,7 +578,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         when(jwkSource.get(jwkSelector, null)).thenReturn(Collections.emptyList());
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(true);
         when(contentRetriever.retrieve(urlWithCredentials)).thenReturn(Single.error(new RuntimeException(MOCK_EXCEPTION)));
-        JWKSUrlJWKSourceResolver.cache.put(urlWithCredentials, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(urlWithCredentials), jwkSource);
         final TestScheduler testScheduler = installTestScheduler();
         final JWKSUrlJWKSourceResolver<SecurityContext> resolver = new JWKSUrlJWKSourceResolver<>(
             urlWithCredentials,
@@ -641,7 +644,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         final String jwksUrl = JWKS_URL.replace("{type}", UUID.randomUUID().toString());
         final CachedJWKSource<SecurityContext> jwkSource = mock(CachedJWKSource.class);
 
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
 
         final JWKSUrlJWKSourceResolver<SecurityContext> resolver = new JWKSUrlJWKSourceResolver<>(
             jwksUrl,
@@ -662,7 +665,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         final List<JWK> jwkList = Collections.emptyList();
 
         when(jwkSource.get(jwkSelector, null)).thenReturn(jwkList);
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(false);
 
         final JWKSUrlJWKSourceResolver<SecurityContext> resolver = new JWKSUrlJWKSourceResolver<>(
@@ -685,7 +688,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
 
         when(jwkSource.get(jwkSelector, null)).thenReturn(jwkList);
         when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.just(content));
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(true);
 
         // Background refresh is made on IO schedulers, fake it to get fine control.
@@ -716,7 +719,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
 
         when(jwkSource.get(jwkSelector, null)).thenReturn(jwkList);
         when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.just(content));
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(true);
 
         // Background refresh is made on IO schedulers, fake it to get fine control.
@@ -739,7 +742,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         verify(contentRetriever, times(1)).retrieve(jwksUrl);
 
         // Once that refresh is over, the next expiry triggers a new one.
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
         assertEquals(jwkList, resolver.get(jwkSelector, null));
         testScheduler.triggerActions();
         verify(contentRetriever, times(2)).retrieve(jwksUrl);
@@ -757,7 +760,7 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         when(jwkSource.isCacheExpired(any(Duration.class))).thenReturn(true);
 
         when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.just(content));
-        JWKSUrlJWKSourceResolver.cache.put(jwksUrl, jwkSource);
+        JWKSUrlJWKSourceResolver.cache.put(cacheKeyOf(jwksUrl), jwkSource);
 
         // Background refresh is made on IO schedulers, fake it to get fine control.
         final TestScheduler testScheduler = installTestScheduler();
@@ -809,8 +812,82 @@ class JWKSUrlJWKSourceResolverTest extends AbstractJWKTest {
         return context.get();
     }
 
+    @Test
+    void shouldNotServeJwksRetrievedWithOtherTlsSettings() {
+        final ContentRetriever trustAllRetriever = mock(ContentRetriever.class);
+        when(trustAllRetriever.retrieve(jwksUrl)).thenReturn(Single.just(new Content(generateJWKS(), "application/json")));
+        new JWKSUrlJWKSourceResolver<>(jwksUrl, RetrieveOptions.builder().ssl(trustAll()).build(), trustAllRetriever, REFRESH_INTERVAL)
+            .initialize()
+            .test()
+            .assertComplete();
+
+        when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.just(new Content(generateJWKS(), "application/json")));
+        new JWKSUrlJWKSourceResolver<>(jwksUrl, RetrieveOptions.builder().build(), contentRetriever, REFRESH_INTERVAL)
+            .initialize()
+            .test()
+            .assertComplete();
+
+        verify(contentRetriever, times(1)).retrieve(jwksUrl);
+        assertThat(JWKSUrlJWKSourceResolver.cache).hasSize(2);
+    }
+
+    @Test
+    void shouldShareJwksBetweenResolversWithTheSameTlsSettings() {
+        when(contentRetriever.retrieve(jwksUrl)).thenReturn(Single.just(new Content(generateJWKS(), "application/json")));
+        new JWKSUrlJWKSourceResolver<>(jwksUrl, RetrieveOptions.builder().ssl(trustAll()).build(), contentRetriever, REFRESH_INTERVAL)
+            .initialize()
+            .test()
+            .assertComplete();
+        new JWKSUrlJWKSourceResolver<>(jwksUrl, RetrieveOptions.builder().ssl(trustAll()).build(), contentRetriever, REFRESH_INTERVAL)
+            .initialize()
+            .test()
+            .assertComplete();
+
+        verify(contentRetriever, times(1)).retrieve(jwksUrl);
+    }
+
+    @Test
+    void shouldNotShareRetrievalInProgressBetweenTlsSettings() {
+        final SingleSubject<Content> retrieval = SingleSubject.create();
+        final AtomicInteger subscriptions = new AtomicInteger();
+        when(contentRetriever.retrieve(jwksUrl)).thenReturn(retrieval.doOnSubscribe(d -> subscriptions.incrementAndGet()));
+
+        final TestObserver<Void> trustingAll = new JWKSUrlJWKSourceResolver<>(
+            jwksUrl,
+            RetrieveOptions.builder().ssl(trustAll()).build(),
+            contentRetriever,
+            REFRESH_INTERVAL
+        )
+            .initialize()
+            .test();
+        final TestObserver<Void> validating = new JWKSUrlJWKSourceResolver<>(
+            jwksUrl,
+            RetrieveOptions.builder().build(),
+            contentRetriever,
+            REFRESH_INTERVAL
+        )
+            .initialize()
+            .test();
+
+        assertThat(subscriptions).hasValue(2);
+        assertThat(JWKSUrlJWKSourceResolver.loadings).hasSize(2);
+        retrieval.onSuccess(new Content(generateJWKS(), "application/json"));
+        trustingAll.assertComplete();
+        validating.assertComplete();
+    }
+
+    private static SslConfiguration trustAll() {
+        final SslConfiguration ssl = new SslConfiguration();
+        ssl.setTrustAll(true);
+        return ssl;
+    }
+
     private static RetrievalKey keyOf(String url) {
         return RetrievalKey.of(url, RetrieveOptions.builder().build());
+    }
+
+    private static CacheKey cacheKeyOf(String url) {
+        return CacheKey.of(url, RetrieveOptions.builder().build());
     }
 
     private static void expireRememberedFailure(String url) {

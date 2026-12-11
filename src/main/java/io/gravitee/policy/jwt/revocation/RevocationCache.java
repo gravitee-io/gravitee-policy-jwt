@@ -15,6 +15,7 @@
  */
 package io.gravitee.policy.jwt.revocation;
 
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Flowable;
@@ -40,14 +41,26 @@ public class RevocationCache {
     //Instance locking for cache update
     private final AtomicBoolean refreshing;
     private final ContentRetriever contentRetriever;
+    private final CacheKey cacheKey;
 
     /**
      * Global cache allowing to share revocation lists across the platform and avoid re-loading the same revocation list url multiple times.
+     * Keyed by url and TLS settings: a list retrieved with some TLS settings is never served to caches using other ones.
      */
-    static final ConcurrentHashMap<String, CachedRevocationList> cache = new ConcurrentHashMap<>();
+    static final ConcurrentHashMap<CacheKey, CachedRevocationList> cache = new ConcurrentHashMap<>();
+
+    record CacheKey(String url, String tls) {}
 
     public RevocationCache(String revocationListUrl, int refreshInterval, ContentRetriever contentRetriever) {
+        this(revocationListUrl, refreshInterval, contentRetriever, null);
+    }
+
+    /**
+     * @param ssl the TLS settings the content retriever uses.
+     */
+    public RevocationCache(String revocationListUrl, int refreshInterval, ContentRetriever contentRetriever, SslConfiguration ssl) {
         this.revocationListUrl = revocationListUrl;
+        this.cacheKey = new CacheKey(revocationListUrl, SslConfiguration.cacheKey(ssl));
         this.refreshInterval = refreshInterval;
         this.refreshing = new AtomicBoolean(false);
         this.contentRetriever = contentRetriever;
@@ -58,7 +71,7 @@ public class RevocationCache {
     }
 
     public Completable initialize() {
-        CachedRevocationList cachedRevocationList = cache.get(revocationListUrl);
+        CachedRevocationList cachedRevocationList = cache.get(cacheKey);
         if (cachedRevocationList == null) {
             return loadWithRetry();
         }
@@ -67,7 +80,7 @@ public class RevocationCache {
     }
 
     private Set<String> getRevokedValues() {
-        CachedRevocationList cachedRevocationList = cache.get(revocationListUrl);
+        CachedRevocationList cachedRevocationList = cache.get(cacheKey);
 
         if (cachedRevocationList == null) {
             log.warn("No cached revocation list found. Revocation check will be skipped.");
@@ -102,7 +115,7 @@ public class RevocationCache {
         if (refreshing.compareAndSet(false, true)) {
             return this.contentRetriever.retrieve(revocationListUrl)
                 .map(content -> new CachedRevocationList(parseRevokedValues(content.content())))
-                .doOnSuccess(cachedList -> cache.put(revocationListUrl, cachedList))
+                .doOnSuccess(cachedList -> cache.put(cacheKey, cachedList))
                 .doFinally(() -> refreshing.set(false))
                 .ignoreElement();
         }

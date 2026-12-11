@@ -62,7 +62,8 @@ public final class RevocationCheckerFactory {
         RevocationCache cache = new RevocationCache(
             configuration.getRevocationListUrl(),
             configuration.getRefreshInterval(),
-            contentRetriever
+            contentRetriever,
+            configuration.getSsl()
         );
 
         cache
