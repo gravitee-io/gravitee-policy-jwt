@@ -329,8 +329,10 @@ public class JWTPolicyV3 {
                             .requestTimeout(configuration.getRequestTimeout())
                             .useSystemProxy(configuration.isUseSystemProxy())
                             .followRedirects(configuration.getFollowRedirects())
+                            .ssl(configuration.getSsl())
                             .build()
-                    )
+                    ),
+                    configuration.getSsl()
                 )
             );
         }
