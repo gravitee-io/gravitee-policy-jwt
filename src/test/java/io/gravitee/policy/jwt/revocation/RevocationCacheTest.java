@@ -18,6 +18,7 @@ package io.gravitee.policy.jwt.revocation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.reactivex.rxjava3.core.Completable;
@@ -41,6 +42,10 @@ class RevocationCacheTest {
     private static final String REVOCATION_LIST_URL = "http://example.com/revocation-list";
     private static final int REFRESH_INTERVAL = 60;
     private static final String CONTENT_TYPE = "text/plain";
+    private static final RevocationCache.CacheKey DEFAULT_TLS_KEY = new RevocationCache.CacheKey(
+        REVOCATION_LIST_URL,
+        SslConfiguration.cacheKey(null)
+    );
 
     @Mock
     private ContentRetriever contentRetriever;
@@ -185,7 +190,7 @@ class RevocationCacheTest {
 
             when(mockedExpiredCachedList.getRevokedValues()).thenReturn(oldValues);
             when(mockedExpiredCachedList.isCacheExpired(REFRESH_INTERVAL)).thenReturn(true);
-            RevocationCache.cache.put(REVOCATION_LIST_URL, mockedExpiredCachedList);
+            RevocationCache.cache.put(DEFAULT_TLS_KEY, mockedExpiredCachedList);
             when(contentRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.just(new Content("token2\ntoken3", CONTENT_TYPE)));
 
             assertThat(revocationCache.contains("token1")).isTrue();
@@ -217,7 +222,7 @@ class RevocationCacheTest {
 
             when(mockedExpiredCache.getRevokedValues()).thenReturn(oldValues);
             when(mockedExpiredCache.isCacheExpired(REFRESH_INTERVAL)).thenReturn(true);
-            RevocationCache.cache.put(REVOCATION_LIST_URL, mockedExpiredCache);
+            RevocationCache.cache.put(DEFAULT_TLS_KEY, mockedExpiredCache);
             when(contentRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.just(new Content("token2\ntoken3", CONTENT_TYPE)));
 
             for (int i = 0; i < 10; i++) {
@@ -245,7 +250,7 @@ class RevocationCacheTest {
 
             when(mockedExpiredCachedList.getRevokedValues()).thenReturn(oldValues);
             when(mockedExpiredCachedList.isCacheExpired(REFRESH_INTERVAL)).thenReturn(true);
-            RevocationCache.cache.put(REVOCATION_LIST_URL, mockedExpiredCachedList);
+            RevocationCache.cache.put(DEFAULT_TLS_KEY, mockedExpiredCachedList);
             when(contentRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.error(new RuntimeException("Failed to refresh")));
 
             assertThat(revocationCache.contains("token1")).isTrue();
@@ -261,5 +266,33 @@ class RevocationCacheTest {
         } finally {
             RxJavaPlugins.reset();
         }
+    }
+
+    @Test
+    void should_not_serve_a_list_retrieved_with_other_tls_settings() {
+        SslConfiguration trustAll = new SslConfiguration();
+        trustAll.setTrustAll(true);
+        ContentRetriever trustAllRetriever = mock(ContentRetriever.class);
+        when(trustAllRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.just(new Content("", CONTENT_TYPE)));
+        new RevocationCache(REVOCATION_LIST_URL, REFRESH_INTERVAL, trustAllRetriever, trustAll).initialize().blockingAwait();
+
+        when(contentRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.just(new Content("token1", CONTENT_TYPE)));
+        RevocationCache validating = new RevocationCache(REVOCATION_LIST_URL, REFRESH_INTERVAL, contentRetriever, new SslConfiguration());
+        validating.initialize().blockingAwait();
+
+        verify(contentRetriever).retrieve(REVOCATION_LIST_URL);
+        assertThat(validating.contains("token1")).isTrue();
+    }
+
+    @Test
+    void should_share_a_list_between_caches_with_the_same_tls_settings() {
+        when(contentRetriever.retrieve(REVOCATION_LIST_URL)).thenReturn(Single.just(new Content("token1", CONTENT_TYPE)));
+        new RevocationCache(REVOCATION_LIST_URL, REFRESH_INTERVAL, contentRetriever, new SslConfiguration()).initialize().blockingAwait();
+
+        RevocationCache other = new RevocationCache(REVOCATION_LIST_URL, REFRESH_INTERVAL, contentRetriever, null);
+        other.initialize().blockingAwait();
+
+        verify(contentRetriever, times(1)).retrieve(REVOCATION_LIST_URL);
+        assertThat(other.contains("token1")).isTrue();
     }
 }

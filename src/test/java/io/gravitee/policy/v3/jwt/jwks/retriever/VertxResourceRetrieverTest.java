@@ -17,13 +17,18 @@ package io.gravitee.policy.v3.jwt.jwks.retriever;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.node.api.configuration.Configuration;
+import io.gravitee.policy.helpers.SelfSignedHttpsServer;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
+import io.gravitee.policy.jwt.configuration.SslConfiguration.TrustStoreType;
 import io.vertx.core.Vertx;
 import java.net.URL;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import lombok.SneakyThrows;
 import org.junit.jupiter.api.Test;
@@ -101,5 +106,65 @@ class VertxResourceRetrieverTest {
 
         verify(getRequestedFor(urlPathEqualTo("/.well-known/old-jwks.json")));
         verify(getRequestedFor(urlPathEqualTo("/.well-known/jwks.json")));
+    }
+
+    @Test
+    void should_refuse_a_self_signed_certificate_by_default() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        try (SelfSignedHttpsServer server = SelfSignedHttpsServer.serving(JWKS_JSON, "application/json")) {
+            VertxResourceRetriever retriever = new VertxResourceRetriever(vertx, configuration, RetrieveOptions.builder().build());
+
+            assertThatThrownBy(() -> retriever.retrieve(new URL(server.url("/jwks.json"))).get(10, TimeUnit.SECONDS)).isInstanceOf(
+                ExecutionException.class
+            );
+            assertThat(server.servedRequests()).isZero();
+        } finally {
+            vertx.close();
+        }
+    }
+
+    @Test
+    void should_accept_a_self_signed_certificate_from_the_trust_store() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        try (SelfSignedHttpsServer server = SelfSignedHttpsServer.serving(JWKS_JSON, "application/json")) {
+            SslConfiguration ssl = new SslConfiguration(
+                false,
+                new SslConfiguration.TrustStore(TrustStoreType.PEM, server.certificatePath(), null, null)
+            );
+            VertxResourceRetriever retriever = new VertxResourceRetriever(vertx, configuration, RetrieveOptions.builder().ssl(ssl).build());
+
+            assertThat(retriever.retrieve(new URL(server.url("/jwks.json"))).get(10, TimeUnit.SECONDS).getContent()).isEqualTo(JWKS_JSON);
+        } finally {
+            vertx.close();
+        }
+    }
+
+    @Test
+    void should_accept_a_self_signed_certificate_when_trust_all_is_on() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        try (SelfSignedHttpsServer server = SelfSignedHttpsServer.serving(JWKS_JSON, "application/json")) {
+            SslConfiguration ssl = new SslConfiguration();
+            ssl.setTrustAll(true);
+            VertxResourceRetriever retriever = new VertxResourceRetriever(vertx, configuration, RetrieveOptions.builder().ssl(ssl).build());
+
+            assertThat(retriever.retrieve(new URL(server.url("/jwks.json"))).get(10, TimeUnit.SECONDS).getContent()).isEqualTo(JWKS_JSON);
+        } finally {
+            vertx.close();
+        }
+    }
+
+    @Test
+    void should_fail_the_future_when_the_trust_store_is_incomplete() throws Exception {
+        Vertx vertx = Vertx.vertx();
+        try {
+            SslConfiguration ssl = new SslConfiguration(false, new SslConfiguration.TrustStore(TrustStoreType.JKS, null, null, null));
+            VertxResourceRetriever retriever = new VertxResourceRetriever(vertx, configuration, RetrieveOptions.builder().ssl(ssl).build());
+
+            assertThatThrownBy(() -> retriever.retrieve(new URL("https://localhost:1/jwks.json")).get(10, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+        } finally {
+            vertx.close();
+        }
     }
 }
