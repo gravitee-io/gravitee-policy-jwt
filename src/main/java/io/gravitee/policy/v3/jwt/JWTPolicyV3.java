@@ -327,7 +327,8 @@ public class JWTPolicyV3 {
                             .followRedirects(configuration.getFollowRedirects())
                             .ssl(configuration.getSsl())
                             .build()
-                    )
+                    ),
+                    configuration.getSsl()
                 )
             );
         }

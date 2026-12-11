@@ -15,6 +15,10 @@
  */
 package io.gravitee.policy.jwt.configuration;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -39,6 +43,34 @@ public class SslConfiguration {
      * Trust store used to validate the server certificate instead of the JVM default one.
      */
     private TrustStore trustStore = new TrustStore();
+
+    /**
+     * Identifies the TLS settings in shared caches, so that what one set of settings retrieved is never served to
+     * another. {@code null} values count as the defaults. Only a digest is returned: no content or password in clear.
+     */
+    public static String cacheKey(SslConfiguration configuration) {
+        SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
+        TrustStore trustStore = ssl.getTrustStore() == null ? new TrustStore() : ssl.getTrustStore();
+        TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+        StringBuilder fields = new StringBuilder();
+        for (String field : new String[] {
+            String.valueOf(ssl.isTrustAll()),
+            type.name(),
+            trustStore.getPath(),
+            trustStore.getContent(),
+            trustStore.getPassword(),
+        }) {
+            // Length-prefixed, so that no two different sets of fields give the same input.
+            fields.append(field == null ? -1 : field.length()).append(':').append(field == null ? "" : field).append(';');
+        }
+        try {
+            return HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(fields.toString().getBytes(StandardCharsets.UTF_8))
+            );
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
 
     public enum TrustStoreType {
         /**

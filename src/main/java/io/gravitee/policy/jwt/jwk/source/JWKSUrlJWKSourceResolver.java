@@ -26,6 +26,7 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.gateway.reactive.api.ExecutionFailure;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.utils.UrlRedactor;
@@ -62,6 +63,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
     public static final String JWKS_RESOLUTION_ERROR_KEY = "JWT_JWKS_RESOLUTION_ERROR";
 
     private final String jwksUrl;
+    private final CacheKey cacheKey;
     private final String loggedUrl;
     private final RetrievalKey retrievalKey;
     private final Duration retrievalDeadline;
@@ -71,8 +73,9 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
 
     /**
      * Global cache allowing to share jwk source across the whole platform and avoid re-loading the same JWKS url multiple times.
+     * Keyed by url and TLS settings: keys retrieved with some TLS settings are never served to resolvers using other ones.
      */
-    static final ConcurrentHashMap<String, CachedJWKSource<SecurityContext>> cache = new ConcurrentHashMap<>();
+    static final ConcurrentHashMap<CacheKey, CachedJWKSource<SecurityContext>> cache = new ConcurrentHashMap<>();
 
     /**
      * How long a failed retrieval is remembered, so that repeated attempts fail fast instead of each waiting
@@ -105,15 +108,32 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
     /**
      * Identifies a retrieval: the same url fetched with other options (timeouts, proxy, redirects) may not fail the same way.
      */
-    record RetrievalKey(String url, Integer connectTimeout, Long requestTimeout, Boolean useSystemProxy, Boolean followRedirects) {
+    record RetrievalKey(
+        String url,
+        Integer connectTimeout,
+        Long requestTimeout,
+        Boolean useSystemProxy,
+        Boolean followRedirects,
+        String tls
+    ) {
         static RetrievalKey of(String url, RetrieveOptions options) {
             return new RetrievalKey(
                 url,
                 options.getConnectTimeout(),
                 options.getRequestTimeout(),
                 options.isUseSystemProxy(),
-                options.isFollowRedirects()
+                options.isFollowRedirects(),
+                SslConfiguration.cacheKey(options.getSsl())
             );
+        }
+    }
+
+    /**
+     * Identifies a cached JWKS: the url and the TLS settings it was retrieved with.
+     */
+    record CacheKey(String url, String tls) {
+        static CacheKey of(String url, RetrieveOptions options) {
+            return new CacheKey(url, SslConfiguration.cacheKey(options.getSsl()));
         }
     }
 
@@ -136,6 +156,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
         this.jwksUrl = jwksUrl;
         this.loggedUrl = UrlRedactor.redact(jwksUrl);
         this.retrievalKey = RetrievalKey.of(jwksUrl, retrieveOptions);
+        this.cacheKey = CacheKey.of(jwksUrl, retrieveOptions);
         this.retrievalDeadline = retrievalDeadline(retrieveOptions);
         this.refreshInterval = refreshInterval;
         this.refreshing = new AtomicBoolean(false);
@@ -154,7 +175,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
 
     @Override
     public List<JWK> get(JWKSelector jwkSelector, C context) throws KeySourceException {
-        CachedJWKSource<SecurityContext> cachedJWKSource = cache.get(jwksUrl);
+        CachedJWKSource<SecurityContext> cachedJWKSource = cache.get(cacheKey);
 
         if (cachedJWKSource != null) {
             if (cachedJWKSource.isCacheExpired(refreshInterval)) {
@@ -168,7 +189,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
     }
 
     public Completable initialize() {
-        CachedJWKSource<SecurityContext> cachedJWKSource = cache.get(jwksUrl);
+        CachedJWKSource<SecurityContext> cachedJWKSource = cache.get(cacheKey);
         if (cachedJWKSource == null) {
             final FailedResolution failure = failures.get(retrievalKey);
             if (failure != null) {
@@ -214,7 +235,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
             )
             .flatMapMaybe(this::readJwkSourceFromResource)
             .map(CachedJWKSource::new)
-            .doOnSuccess(jwkSource -> cache.put(jwksUrl, jwkSource))
+            .doOnSuccess(jwkSource -> cache.put(cacheKey, jwkSource))
             .doOnError(this::onLoadError)
             .ignoreElement()
             .doFinally(() -> loadings.remove(retrievalKey))
@@ -222,7 +243,7 @@ public class JWKSUrlJWKSourceResolver<C extends SecurityContext> implements JWKS
     }
 
     private void onLoadError(Throwable throwable) {
-        if (cache.containsKey(jwksUrl)) {
+        if (cache.containsKey(cacheKey)) {
             if (log.isWarnEnabled()) {
                 log.warn("Unable to refresh the JWKS from url {}, previous JWKS kept untouched: {}", loggedUrl, describe(throwable));
             }
