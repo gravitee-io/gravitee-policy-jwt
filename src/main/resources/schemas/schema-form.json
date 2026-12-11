@@ -118,6 +118,116 @@
             "type": "boolean",
             "default": false
         },
+        "ssl": {
+            "type": "object",
+            "title": "JWKS URL TLS",
+            "description": "How the certificate of an https JWKS URL is validated. Only applies when the resolver is JWKS_URL.",
+            "properties": {
+                "trustAll": {
+                    "title": "Trust all certificates",
+                    "description": "Accept any server certificate, without validating it. Not recommended: configure a trust store instead. A warning is logged when enabled. Default is false.",
+                    "type": "boolean",
+                    "default": false
+                },
+                "trustStore": {
+                    "type": "object",
+                    "title": "Trust store",
+                    "description": "Used to validate the server certificate, for example when it is signed by an internal CA. By default, the gateway's JVM trust store is used.",
+                    "oneOf": [
+                        {
+                            "title": "Default (JVM trust store)",
+                            "properties": {
+                                "type": {
+                                    "const": "NONE"
+                                }
+                            }
+                        },
+                        {
+                            "title": "PEM",
+                            "properties": {
+                                "type": {
+                                    "const": "PEM"
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "title": "Path",
+                                    "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "title": "Content",
+                                    "description": "The CA certificate(s) in PEM format.",
+                                    "format": "gio-code-editor",
+                                    "x-schema-form": {
+                                        "type": "codemirror"
+                                    }
+                                }
+                            },
+                            "required": ["type"]
+                        },
+                        {
+                            "title": "Java Trust Store (.jks)",
+                            "properties": {
+                                "type": {
+                                    "const": "JKS"
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "title": "Path",
+                                    "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "title": "Content",
+                                    "description": "The trust store file, base64-encoded.",
+                                    "format": "gio-code-editor",
+                                    "x-schema-form": {
+                                        "type": "codemirror"
+                                    }
+                                },
+                                "password": {
+                                    "type": "string",
+                                    "title": "Password",
+                                    "description": "Password of the trust store.",
+                                    "format": "password"
+                                }
+                            },
+                            "required": ["type"]
+                        },
+                        {
+                            "title": "PKCS#12 (.p12) / PFX (.pfx)",
+                            "properties": {
+                                "type": {
+                                    "const": "PKCS12"
+                                },
+                                "path": {
+                                    "type": "string",
+                                    "title": "Path",
+                                    "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                },
+                                "content": {
+                                    "type": "string",
+                                    "title": "Content",
+                                    "description": "The trust store file, base64-encoded.",
+                                    "format": "gio-code-editor",
+                                    "x-schema-form": {
+                                        "type": "codemirror"
+                                    }
+                                },
+                                "password": {
+                                    "type": "string",
+                                    "title": "Password",
+                                    "description": "Password of the trust store.",
+                                    "format": "password"
+                                }
+                            },
+                            "required": ["type"]
+                        }
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
         "extractClaims": {
             "title": "Extract JWT Claims",
             "description": "Put claims into the 'jwt.claims' context attribute.",
@@ -301,6 +411,116 @@
                     "description": "If should use system proxy for revocation list requests. Default is false.",
                     "type": "boolean",
                     "default": false
+                },
+                "ssl": {
+                    "type": "object",
+                    "title": "Revocation list TLS",
+                    "description": "How the certificate of an https revocation list URL is validated.",
+                    "properties": {
+                        "trustAll": {
+                            "title": "Trust all certificates",
+                            "description": "Accept any server certificate, without validating it. Not recommended: configure a trust store instead. A warning is logged when enabled. Default is false.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "trustStore": {
+                            "type": "object",
+                            "title": "Trust store",
+                            "description": "Used to validate the server certificate, for example when it is signed by an internal CA. By default, the gateway's JVM trust store is used.",
+                            "oneOf": [
+                                {
+                                    "title": "Default (JVM trust store)",
+                                    "properties": {
+                                        "type": {
+                                            "const": "NONE"
+                                        }
+                                    }
+                                },
+                                {
+                                    "title": "PEM",
+                                    "properties": {
+                                        "type": {
+                                            "const": "PEM"
+                                        },
+                                        "path": {
+                                            "type": "string",
+                                            "title": "Path",
+                                            "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                        },
+                                        "content": {
+                                            "type": "string",
+                                            "title": "Content",
+                                            "description": "The CA certificate(s) in PEM format.",
+                                            "format": "gio-code-editor",
+                                            "x-schema-form": {
+                                                "type": "codemirror"
+                                            }
+                                        }
+                                    },
+                                    "required": ["type"]
+                                },
+                                {
+                                    "title": "Java Trust Store (.jks)",
+                                    "properties": {
+                                        "type": {
+                                            "const": "JKS"
+                                        },
+                                        "path": {
+                                            "type": "string",
+                                            "title": "Path",
+                                            "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                        },
+                                        "content": {
+                                            "type": "string",
+                                            "title": "Content",
+                                            "description": "The trust store file, base64-encoded.",
+                                            "format": "gio-code-editor",
+                                            "x-schema-form": {
+                                                "type": "codemirror"
+                                            }
+                                        },
+                                        "password": {
+                                            "type": "string",
+                                            "title": "Password",
+                                            "description": "Password of the trust store.",
+                                            "format": "password"
+                                        }
+                                    },
+                                    "required": ["type"]
+                                },
+                                {
+                                    "title": "PKCS#12 (.p12) / PFX (.pfx)",
+                                    "properties": {
+                                        "type": {
+                                            "const": "PKCS12"
+                                        },
+                                        "path": {
+                                            "type": "string",
+                                            "title": "Path",
+                                            "description": "Path to the trust store file on the gateway. Takes precedence over the content."
+                                        },
+                                        "content": {
+                                            "type": "string",
+                                            "title": "Content",
+                                            "description": "The trust store file, base64-encoded.",
+                                            "format": "gio-code-editor",
+                                            "x-schema-form": {
+                                                "type": "codemirror"
+                                            }
+                                        },
+                                        "password": {
+                                            "type": "string",
+                                            "title": "Password",
+                                            "description": "Password of the trust store.",
+                                            "format": "password"
+                                        }
+                                    },
+                                    "required": ["type"]
+                                }
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 },
                 "auth": {
                     "type": "object",

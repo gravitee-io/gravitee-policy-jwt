@@ -18,6 +18,7 @@ package io.gravitee.policy.jwt.contentretriever.vertx;
 import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.policy.jwt.configuration.AuthConfiguration;
 import io.gravitee.policy.jwt.configuration.SecurityType;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.Content;
 import io.gravitee.policy.jwt.contentretriever.ContentRetriever;
 import io.gravitee.policy.jwt.contentretriever.vertx.authentication.AuthenticationHandler;
@@ -49,6 +50,7 @@ public class VertxContentRetriever implements ContentRetriever {
     private final int connectTimeout;
     private final long requestTimeout;
     private final boolean followRedirects;
+    private final SslConfiguration ssl;
     private final AuthenticationHandler authHandler;
 
     public VertxContentRetriever(
@@ -63,6 +65,7 @@ public class VertxContentRetriever implements ContentRetriever {
         this.connectTimeout = options.getConnectTimeout();
         this.requestTimeout = options.getRequestTimeout();
         this.followRedirects = options.isFollowRedirects();
+        this.ssl = options.getSsl();
         this.authHandler = createAuthHandler(authConfiguration);
     }
 
@@ -75,7 +78,8 @@ public class VertxContentRetriever implements ContentRetriever {
             return Single.error(new MalformedURLException("Invalid url " + UrlRedactor.redact(url)));
         }
 
-        return retrieve(finalURL, true);
+        // Deferred so that an invalid TLS configuration fails the retrieval instead of throwing.
+        return Single.defer(() -> retrieve(finalURL, true));
     }
 
     private Single<Content> retrieve(URL finalURL, boolean retryOnClosedClient) {
@@ -84,6 +88,7 @@ public class VertxContentRetriever implements ContentRetriever {
             configuration,
             useSystemProxy,
             connectTimeout,
+            ssl,
             finalURL
         );
         HttpClient httpClient = HttpClient.newInstance(delegate);
