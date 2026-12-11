@@ -17,12 +17,21 @@ package io.gravitee.policy.jwt.contentretriever.vertx;
 
 import io.gravitee.node.api.configuration.Configuration;
 import io.gravitee.node.vertx.proxy.VertxProxyOptionsUtils;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
+import io.gravitee.policy.jwt.configuration.SslConfiguration.TrustStoreType;
 import io.gravitee.policy.jwt.utils.UrlRedactor;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.PoolOptions;
+import io.vertx.core.net.JksOptions;
+import io.vertx.core.net.KeyStoreOptionsBase;
+import io.vertx.core.net.PemTrustOptions;
+import io.vertx.core.net.PfxOptions;
+import io.vertx.core.net.TrustOptions;
 import java.net.URL;
+import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.CustomLog;
@@ -48,9 +57,20 @@ public final class SharedHttpClients {
 
     private SharedHttpClients() {}
 
-    public static HttpClient get(Vertx vertx, Configuration configuration, boolean useSystemProxy, int connectTimeout, URL url) {
-        boolean ssl = HTTPS_SCHEME.equalsIgnoreCase(url.getProtocol());
-        return CLIENTS.computeIfAbsent(new Key(vertx, configuration, useSystemProxy, connectTimeout, ssl), key -> create(key, url));
+    /**
+     * @throws IllegalArgumentException when the URL is an https one and the trust store is incomplete.
+     */
+    public static HttpClient get(
+        Vertx vertx,
+        Configuration configuration,
+        boolean useSystemProxy,
+        int connectTimeout,
+        SslConfiguration sslConfiguration,
+        URL url
+    ) {
+        // TLS settings only matter for https URLs: http ones keep sharing a single client whatever they are.
+        Tls tls = HTTPS_SCHEME.equalsIgnoreCase(url.getProtocol()) ? Tls.of(sslConfiguration) : null;
+        return CLIENTS.computeIfAbsent(new Key(vertx, configuration, useSystemProxy, connectTimeout, tls), key -> create(key, url));
     }
 
     /**
@@ -81,12 +101,76 @@ public final class SharedHttpClients {
             }
         }
 
-        if (key.ssl()) {
-            options.setSsl(true).setTrustAll(true);
+        if (key.tls() != null) {
+            options.setSsl(true);
+            if (key.tls().trustAll()) {
+                log.warn(
+                    "JWTPlugin trusts all certificates when retrieving resource [{}]: the server certificate is not validated. Configure a trust store instead of trustAll.",
+                    UrlRedactor.redact(url.toString())
+                );
+                options.setTrustAll(true);
+            } else if (key.tls().trustOptions() != null) {
+                options.setTrustOptions(key.tls().trustOptions());
+            }
         }
 
         return key.vertx().createHttpClient(options, new PoolOptions().setHttp1MaxSize(HTTP1_MAX_POOL_SIZE));
     }
 
-    private record Key(Vertx vertx, Configuration configuration, boolean useSystemProxy, int connectTimeout, boolean ssl) {}
+    /**
+     * @param tls {@code null} for an http URL.
+     */
+    private record Key(Vertx vertx, Configuration configuration, boolean useSystemProxy, int connectTimeout, Tls tls) {}
+
+    /**
+     * Immutable copy of the TLS settings, so that a later change to the (mutable) configuration can't alter a key.
+     */
+    private record Tls(boolean trustAll, TrustStoreType type, String path, String content, String password) {
+        static Tls of(SslConfiguration configuration) {
+            SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
+            SslConfiguration.TrustStore trustStore = ssl.getTrustStore() == null ? new SslConfiguration.TrustStore() : ssl.getTrustStore();
+            TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+            Tls tls = new Tls(ssl.isTrustAll(), type, trustStore.getPath(), trustStore.getContent(), trustStore.getPassword());
+            if (!tls.trustAll() && type != TrustStoreType.NONE && isBlank(tls.path()) && isBlank(tls.content())) {
+                throw new IllegalArgumentException("JWTPlugin " + type + " trust store requires a path or a content");
+            }
+            return tls;
+        }
+
+        /**
+         * @return the trust options of the configured trust store, or {@code null} to use the JVM default one.
+         */
+        TrustOptions trustOptions() {
+            return switch (type) {
+                case NONE -> null;
+                case PEM -> isBlank(path)
+                    ? new PemTrustOptions().addCertValue(Buffer.buffer(content))
+                    : new PemTrustOptions().addCertPath(path);
+                case JKS -> keyStore(new JksOptions());
+                case PKCS12 -> keyStore(new PfxOptions());
+            };
+        }
+
+        private <T extends KeyStoreOptionsBase> T keyStore(T options) {
+            if (isBlank(path)) {
+                options.setValue(Buffer.buffer(Base64.getMimeDecoder().decode(content)));
+            } else {
+                options.setPath(path);
+            }
+            options.setPassword(password);
+            return options;
+        }
+
+        private static boolean isBlank(String value) {
+            return value == null || value.isBlank();
+        }
+
+        /**
+         * Never prints the trust store content or its password.
+         */
+        @Override
+        public String toString() {
+            return "Tls[trustAll=" + trustAll + ", type=" + type + ", path=" + path + "]";
+        }
+    }
 }

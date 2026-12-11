@@ -17,6 +17,7 @@ package io.gravitee.policy.v3.jwt.jwks.retriever;
 
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.node.api.configuration.Configuration;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.contentretriever.vertx.SharedHttpClients;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
@@ -44,6 +45,7 @@ public class VertxResourceRetriever implements ResourceRetriever {
     private final int connectTimeout;
     private final long requestTimeout;
     private final boolean followRedirects;
+    private final SslConfiguration ssl;
 
     public VertxResourceRetriever(final Vertx vertx, Configuration configuration, RetrieveOptions options) {
         this.vertx = vertx;
@@ -52,6 +54,7 @@ public class VertxResourceRetriever implements ResourceRetriever {
         this.connectTimeout = options.getConnectTimeout();
         this.requestTimeout = options.getRequestTimeout();
         this.followRedirects = options.isFollowRedirects();
+        this.ssl = options.getSsl();
     }
 
     @Override
@@ -60,7 +63,12 @@ public class VertxResourceRetriever implements ResourceRetriever {
     }
 
     private CompletableFuture<Resource> retrieve(URL url, boolean retryOnClosedClient) {
-        HttpClient httpClient = SharedHttpClients.get(vertx, configuration, useSystemProxy, connectTimeout, url);
+        final HttpClient httpClient;
+        try {
+            httpClient = SharedHttpClients.get(vertx, configuration, useSystemProxy, connectTimeout, ssl, url);
+        } catch (IllegalArgumentException e) {
+            return CompletableFuture.failedFuture(e);
+        }
 
         Promise<Resource> promise = Promise.promise();
 
