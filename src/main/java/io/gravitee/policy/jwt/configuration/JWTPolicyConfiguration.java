@@ -47,6 +47,7 @@ public class JWTPolicyConfiguration implements PolicyConfiguration {
     private Integer connectTimeout = 2000;
     private Long requestTimeout = 2000L;
     private Boolean followRedirects = false;
+    private SslConfiguration ssl = new SslConfiguration();
     private boolean checkRequiredScopes = false;
     private List<String> requiredScopes;
     private boolean modeStrict = true;

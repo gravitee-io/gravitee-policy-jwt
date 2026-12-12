@@ -56,6 +56,7 @@ class JwksUrlJWTProcessorProvider implements JWTProcessorProvider {
             .requestTimeout(configuration.getRequestTimeout())
             .useSystemProxy(configuration.isUseSystemProxy())
             .followRedirects(Boolean.TRUE.equals(configuration.getFollowRedirects()))
+            .ssl(configuration.getSsl())
             .build();
     }
 
