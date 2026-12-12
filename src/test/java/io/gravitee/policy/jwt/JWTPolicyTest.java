@@ -24,10 +24,12 @@ import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_JWT_CLAIMS;
 import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_OAUTH_CLIENT_ID;
 import static io.gravitee.policy.jwt.JWTPolicy.CONTEXT_ATTRIBUTE_TOKEN;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_INSUFFICIENT_SCOPE;
+import static io.gravitee.policy.jwt.JWTPolicy.JWT_INVALID_AUDIENCE;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_INVALID_TOKEN_KEY;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_MISSING_TOKEN_KEY;
 import static io.gravitee.policy.jwt.JWTPolicy.JWT_REVOKED;
+import static io.gravitee.policy.jwt.JWTPolicy.JWT_UNTRUSTED_ISSUER;
 import static io.gravitee.policy.jwt.JWTPolicy.UNAUTHORIZED_MESSAGE;
 import static io.gravitee.reporter.api.http.SecurityType.JWT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -57,6 +59,7 @@ import com.nimbusds.jwt.proc.BadJWTException;
 import com.nimbusds.jwt.proc.JWTProcessor;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.common.security.jwt.LazyJWT;
+import io.gravitee.definition.model.v4.ApiType;
 import io.gravitee.gateway.api.buffer.Buffer;
 import io.gravitee.gateway.api.http.HttpHeaderNames;
 import io.gravitee.gateway.api.http.HttpHeaders;
@@ -65,6 +68,7 @@ import io.gravitee.gateway.reactive.api.context.InternalContextAttributes;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainExecutionContext;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainRequest;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainResponse;
+import io.gravitee.gateway.reactive.api.context.kafka.KafkaConnectionContext;
 import io.gravitee.gateway.reactive.api.policy.SecurityToken;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.jwt.configuration.RevocationCheckConfiguration;
@@ -79,17 +83,22 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Stream;
+import javax.security.auth.callback.Callback;
 import net.minidev.json.JSONObject;
+import org.apache.kafka.common.security.oauthbearer.OAuthBearerValidatorCallback;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.StandardEnvironment;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -1053,6 +1062,190 @@ class JWTPolicyTest {
         when(ctx.metrics()).thenReturn(mock(Metrics.class));
 
         cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_issuer_is_not_a_configured_authorization_server() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet("https://another-issuer.example.com", null);
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_carries_no_issuer_and_authorization_servers_are_configured() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(null, null);
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @Test
+    void should_accept_token_issued_by_one_of_the_configured_authorization_servers() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, null);
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("https://other.example/", ISSUER));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_compare_issuer_exactly() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER + "/", null);
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @Test
+    void should_accept_any_issuer_when_a_subscription_is_required() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet("https://another-issuer.example.com", null);
+
+        lenient().when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_accept_any_issuer_when_no_authorization_server_is_configured() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet("https://anywhere.example/", null);
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("  "));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_audience_is_not_configured() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://another-app"));
+
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_carries_no_audience_and_audiences_are_configured() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, null);
+
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    @Test
+    void should_accept_token_whose_audiences_contain_a_configured_one() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://another-app", "api://mcp-server"));
+
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_interrupt_with_401_when_configured_audiences_are_blank() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://another-app"));
+
+        when(configuration.getAudiences()).thenReturn(Arrays.asList(" ", null));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "api://mcp-server,", "api://another-app,invalid_token" })
+    void should_apply_the_configured_audiences_to_a_kafka_connection(String tokenAudience, String expectedError) throws Exception {
+        final KafkaConnectionContext kafkaContext = mock(KafkaConnectionContext.class);
+        final OAuthBearerValidatorCallback callback = new OAuthBearerValidatorCallback(TOKEN);
+        lenient().when(kafkaContext.callbacks()).thenReturn(new Callback[] { callback });
+        lenient().when(kafkaContext.getComponent(Environment.class)).thenReturn(new StandardEnvironment());
+        lenient().when(kafkaContext.getAttribute(CONTEXT_ATTRIBUTE_TOKEN)).thenReturn(TOKEN);
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+        when(jwtProcessorResolver.provide(kafkaContext)).thenReturn(Maybe.just(jwtProcessor));
+        when(jwtProcessor.process(any(JWT.class), isNull())).thenReturn(claimsSet(ISSUER, List.of(tokenAudience)));
+
+        cut.authenticate(kafkaContext).test().assertComplete();
+
+        assertThat(callback.errorStatus()).isEqualTo(expectedError);
+        assertThat(callback.token() == null).isEqualTo(expectedError != null);
+    }
+
+    private void givenAnMcpProxy() {
+        when(ctx.getInternalAttribute(InternalContextAttributes.ATTR_INTERNAL_API_TYPE)).thenReturn(ApiType.MCP_PROXY.name());
+    }
+
+    private JWTClaimsSet claimsSet(String issuer, List<String> audiences) {
+        return new JWTClaimsSet.Builder()
+            .issuer(issuer)
+            .audience(audiences)
+            .subject(STANDARD_SUBJECT)
+            .expirationTime(new Date(System.currentTimeMillis() + 3600000))
+            .build();
+    }
+
+    private void verifyInterruptedWithKey(String key) {
+        verify(ctx).interruptWith(
+            argThat(failure -> {
+                assertEquals(HttpStatusCode.UNAUTHORIZED_401, failure.statusCode());
+                assertEquals(key, failure.key());
+                return true;
+            })
+        );
     }
 
     private JWTClaimsSet scopedClaimsSet(String claimName, Object scopes) {
