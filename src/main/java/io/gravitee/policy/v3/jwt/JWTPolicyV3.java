@@ -57,9 +57,12 @@ import java.net.MalformedURLException;
 import java.security.cert.X509Certificate;
 import java.text.ParseException;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import javax.net.ssl.SSLSession;
 import lombok.CustomLog;
 import org.slf4j.MDC;
@@ -200,10 +203,20 @@ public class JWTPolicyV3 {
         }
     }
 
-    // Unlike JWTPolicy.authorizationServers(), no entry is filtered out: every configured entry restricts the plan.
+    // A list of blank entries still restricts the plan, to none: dropping them would accept any audience.
+    // Surrounding whitespace is stripped: checked with Java regex, the schema pattern lets a trailing line break through.
     protected boolean hasConfiguredAudience(JWTClaimsSet claims) {
         List<String> audiences = configuration.getAudiences();
-        return audiences == null || audiences.isEmpty() || claims.getAudience().stream().anyMatch(audiences::contains);
+        if (audiences == null || audiences.isEmpty()) {
+            return true;
+        }
+        Set<String> accepted = audiences
+            .stream()
+            .filter(Objects::nonNull)
+            .map(String::strip)
+            .filter(audience -> !audience.isEmpty())
+            .collect(Collectors.toSet());
+        return claims.getAudience().stream().anyMatch(accepted::contains);
     }
 
     protected String getClientId(JWTClaimsSet claims) {

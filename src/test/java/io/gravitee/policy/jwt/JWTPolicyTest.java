@@ -94,6 +94,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -1140,6 +1141,49 @@ class JWTPolicyTest {
         when(ctx.metrics()).thenReturn(mock(Metrics.class));
 
         cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "https://issuer.example/\n", " https://issuer.example/ ", "https://issuer.example/\t" })
+    void should_ignore_whitespace_around_a_configured_authorization_server(String configured) throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet("https://issuer.example/", List.of("api://mcp-server"));
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(configured));
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "api://mcp-server\n", " api://mcp-server ", "api://mcp-server\r\n" })
+    void should_ignore_whitespace_around_a_configured_audience(String configured) throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://mcp-server"));
+
+        when(configuration.getAudiences()).thenReturn(List.of(configured));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_interrupt_with_401_when_configured_audiences_are_blank_and_token_audience_is_empty() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of(""));
+
+        when(configuration.getAudiences()).thenReturn(Arrays.asList(" ", "\n", null));
+
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
     }
 
     @Test

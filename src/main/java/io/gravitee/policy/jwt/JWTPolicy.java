@@ -72,6 +72,7 @@ import java.text.ParseException;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -323,7 +324,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         return metadata
             .getAuthorizationServers()
             .stream()
-            .filter(server -> server != null && !server.isBlank())
+            .filter(Objects::nonNull)
+            .map(String::strip)
+            .filter(server -> !server.isEmpty())
             .toList();
     }
 
