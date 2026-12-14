@@ -98,7 +98,6 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     public static final String JWT_POLICY_ERROR_KEY = "JWT_POLICY_ERROR";
     public static final String JWT_INSUFFICIENT_SCOPE = "JWT_INSUFFICIENT_SCOPE";
     public static final String JWT_UNTRUSTED_ISSUER = "JWT_UNTRUSTED_ISSUER";
-    public static final String JWT_INVALID_AUDIENCE = "JWT_INVALID_AUDIENCE";
 
     // Nimbus raises this message only after the signature has verified and exp is past.
     private static final String EXPIRED_JWT_MESSAGE = "Expired JWT";
@@ -110,7 +109,6 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     static final String ERROR_MSG_INVALID_THUMBPRINT = "Invalid certificate bound thumbprint";
     static final String ERROR_MSG_INSUFFICIENT_SCOPE = "JWT token does not carry the required scopes";
     static final String ERROR_MSG_UNTRUSTED_ISSUER = "JWT token was not issued by a configured authorization server";
-    static final String ERROR_MSG_INVALID_AUDIENCE = "JWT token was not issued for a configured audience";
 
     // RFC 9728 Protected Resource Metadata support
     private static final String WELL_KNOWN_OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
@@ -438,10 +436,8 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         return interruptUnauthorized(ctx, JWT_UNTRUSTED_ISSUER, cause);
     }
 
-    // Unlike authorizationServers(), no entry is filtered out: every configured entry restricts the plan.
     private Single<JWTClaimsSet> validateAudience(BaseExecutionContext ctx, JWTClaimsSet claims) {
-        List<String> audiences = configuration.getAudiences();
-        if (audiences == null || audiences.isEmpty() || claims.getAudience().stream().anyMatch(audiences::contains)) {
+        if (hasConfiguredAudience(claims)) {
             return Single.just(claims);
         }
         RuntimeException cause = new RuntimeException(ERROR_MSG_INVALID_AUDIENCE);

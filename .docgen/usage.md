@@ -70,5 +70,3 @@ On an MCP Proxy API, when `protectedResourceMetadata.authorizationServers` is se
 When `audiences` is set, the `aud` claim must contain at least one of the listed values.
 
 Such a plan is selected for any JWT. When the API has several of them, give each one a selection rule, such as `{#context.attributes['jwt'].claims['iss'] == 'https://issuer.example.com'}`.
-
-These checks apply to v4 APIs and to v2 APIs running on the v4 emulation engine.

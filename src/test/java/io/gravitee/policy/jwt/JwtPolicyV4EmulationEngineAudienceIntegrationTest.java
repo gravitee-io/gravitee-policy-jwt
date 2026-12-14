@@ -51,12 +51,13 @@ import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.stubbing.OngoingStubbing;
 
 @GatewayTest
 @DeployApi("/apis/jwt.json")
-class JwtPolicyV4EmulationEngineAudienceIntegrationTest extends AbstractPolicyTest<JWTPolicy, JWTPolicyConfiguration> {
+public class JwtPolicyV4EmulationEngineAudienceIntegrationTest extends AbstractPolicyTest<JWTPolicy, JWTPolicyConfiguration> {
 
-    private static final String PLAN_ID = "plan-id";
+    protected static final String PLAN_ID = "plan-id";
     private static final String AUDIENCE = "api://my-api";
     private static final String SECRET = UUID.randomUUID().toString();
 
@@ -89,9 +90,7 @@ class JwtPolicyV4EmulationEngineAudienceIntegrationTest extends AbstractPolicyTe
         subscription.setApplication("application-id");
         subscription.setId("subscription-id");
         subscription.setPlan(PLAN_ID);
-        when(getBean(SubscriptionService.class).getByApiAndSecurityToken(eq("my-api"), any(), eq(PLAN_ID))).thenReturn(
-            Optional.of(subscription)
-        );
+        whenSearchingSubscription().thenReturn(Optional.of(subscription));
         String token = token(audience);
 
         int answered = httpClient
@@ -102,6 +101,10 @@ class JwtPolicyV4EmulationEngineAudienceIntegrationTest extends AbstractPolicyTe
 
         assertThat(answered).isEqualTo(status);
         wiremock.verify(status == 200 ? 1 : 0, getRequestedFor(urlPathEqualTo("/team")));
+    }
+
+    protected OngoingStubbing<Optional<Subscription>> whenSearchingSubscription() {
+        return when(getBean(SubscriptionService.class).getByApiAndSecurityToken(eq("my-api"), any(), eq(PLAN_ID)));
     }
 
     private static String token(String audience) throws Exception {

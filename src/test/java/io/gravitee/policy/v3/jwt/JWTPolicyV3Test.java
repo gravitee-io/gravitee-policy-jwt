@@ -40,6 +40,7 @@ import io.gravitee.reporter.api.http.Metrics;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Date;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.minidev.json.JSONObject;
@@ -623,6 +624,45 @@ public abstract class JWTPolicyV3Test {
             )
         );
         verify(policyChain, never()).doNext(request, response);
+    }
+
+    @Test
+    void should_reject_a_token_issued_for_another_audience() throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience("api://another-api").build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://my-api"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verify(policyChain, times(1)).failWith(
+            argThat(
+                result -> result.statusCode() == HttpStatusCode.UNAUTHORIZED_401 && JWTPolicyV3.JWT_INVALID_AUDIENCE.equals(result.key())
+            )
+        );
+        verify(policyChain, never()).doNext(request, response);
+    }
+
+    @Test
+    void should_accept_a_token_carrying_one_of_the_configured_audiences() throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience(List.of("api://other", "api://my-api")).build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://my-api"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verify(policyChain, times(1)).doNext(request, response);
     }
 
     @Test
