@@ -99,7 +99,7 @@ Configure the policy as follows to resolve nested values:
 
 On an MCP Proxy API, when `protectedResourceMetadata.authorizationServers` is set, no subscription is required and the `iss` claim must be exactly one of the listed values, including any trailing slash. If your authorization server issues tokens under another issuer than the one clients use for discovery (for example Microsoft Entra ID v1 and v2 tokens), list both. Every listed value is advertised to clients, so put the one to use for discovery first.
 
-When `audiences` is set, the `aud` claim must contain at least one of the listed values.
+When `audiences` is set, the `aud` claim must contain at least one of the listed values. On an MCP Proxy API with authorization servers, nothing else ties the token to this API, so `audiences` is required there: with none set, every request is rejected with `JWT_INVALID_AUDIENCE`.
 
 Such a plan is selected for any JWT. When the API has several of them, give each one a selection rule, such as `{#context.attributes['jwt'].claims['iss'] == 'https://issuer.example.com'}`.
 
@@ -190,7 +190,7 @@ policy:
 #### 
 | Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
 |:----------------------|:-----------------------|:----------:|:---------|:-------------|
-| Audiences<br>`audiences`| array (string)|  | | Accept only tokens whose 'aud' claim contains at least one of these values. Use the value your authorization server puts in 'aud' for this API, which is not always the API URL. Leave empty to accept any audience.|
+| Audiences<br>`audiences`| array (string)|  | | Accept only tokens whose 'aud' claim contains at least one of these values. Use the value your authorization server puts in 'aud' for this API, which is not always the API URL. Required on an MCP Proxy API with authorization servers, where no subscription is required. Elsewhere, leave empty to accept any audience.|
 | Check scopes<br>`checkRequiredScopes`| boolean|  | | Check required scopes to access the resource|
 | Client ID claim<br>`clientIdClaim`| string|  | | Claim where the client ID can be extracted. Supports dot-notation for nested claims (e.g. 'act.repository'). A flat claim whose name literally contains a dot takes precedence. Configuring this field will override the standard behavior.|
 | Confirmation Method Validation<br>`confirmationMethodValidation`| object|  | | <br/>See "Confirmation Method Validation" section.|
@@ -229,7 +229,7 @@ policy:
 #### Protected resource metadata (Object)
 | Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Description  |
 |:----------------------|:-----------------------|:----------:|:-------------|
-| Authorization servers<br>`authorizationServers`| array (string)|  | Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. On an MCP Proxy API, no subscription is then required and the token's 'iss' claim must be one of these values. Leave empty to serve no metadata document.|
+| Authorization servers<br>`authorizationServers`| array (string)|  | Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. On an MCP Proxy API, no subscription is then required, the token's 'iss' claim must be one of these values and at least one audience must be configured. Leave empty to serve no metadata document.|
 
 
 #### Revocation Check (Object)

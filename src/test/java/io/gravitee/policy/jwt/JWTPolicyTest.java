@@ -93,6 +93,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -1098,11 +1099,43 @@ class JWTPolicyTest {
 
     @Test
     void should_accept_token_issued_by_one_of_the_configured_authorization_servers() throws Exception {
-        final JWTClaimsSet claimsSet = claimsSet(ISSUER, null);
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://mcp-server"));
 
         when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("https://other.example/", ISSUER));
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
 
         givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    void should_interrupt_with_401_when_no_audience_is_configured_and_no_subscription_is_required(List<String> audiences) throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://mcp-server"));
+
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+        when(configuration.getAudiences()).thenReturn(audiences);
+
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet);
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    @Test
+    void should_accept_any_audience_when_none_is_configured_and_a_subscription_is_required() throws Exception {
+        final JWTClaimsSet claimsSet = claimsSet(ISSUER, List.of("api://any-app"));
+
+        lenient().when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+        when(configuration.getAudiences()).thenReturn(List.of());
+
         stubTokenProcessing(claimsSet);
         when(ctx.metrics()).thenReturn(mock(Metrics.class));
 
