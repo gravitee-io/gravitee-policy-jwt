@@ -339,6 +339,13 @@ policy:
 
 ## Changelog
 
+#### [7.0.9](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.8...7.0.9) (2026-12-15)
+
+
+##### Bug Fixes
+
+* **jwt:** validate JWKS and revocation list certificates by default, add TLS options ([e09eb5e](https://github.com/gravitee-io/gravitee-policy-jwt/commit/e09eb5eaaa8f196ab903e882bc583afda3e0135c))
+
 #### [7.0.8](https://github.com/gravitee-io/gravitee-policy-jwt/compare/7.0.7...7.0.8) (2026-12-03)
 
 
