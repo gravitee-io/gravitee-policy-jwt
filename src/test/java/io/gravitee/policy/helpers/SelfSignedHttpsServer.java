@@ -29,6 +29,7 @@ import java.security.cert.CertificateFactory;
 import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLHandshakeException;
 
 /**
  * An HTTPS server on localhost with its own self-signed certificate, which no default trust store contains.
@@ -63,6 +64,25 @@ public final class SelfSignedHttpsServer implements AutoCloseable {
 
     public String url(String path) {
         return "https://localhost:" + server.actualPort() + path;
+    }
+
+    /**
+     * @return a URL whose host (an IP address) the certificate, issued for "localhost", doesn't match.
+     */
+    public String urlByIpAddress(String path) {
+        return "https://127.0.0.1:" + server.actualPort() + path;
+    }
+
+    /**
+     * @return whether the failure is a refused TLS handshake, rather than any other failure.
+     */
+    public static boolean isHandshakeFailure(Throwable throwable) {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLHandshakeException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

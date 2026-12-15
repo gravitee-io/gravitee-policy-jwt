@@ -114,9 +114,9 @@ class VertxResourceRetrieverTest {
         try (SelfSignedHttpsServer server = SelfSignedHttpsServer.serving(JWKS_JSON, "application/json")) {
             VertxResourceRetriever retriever = new VertxResourceRetriever(vertx, configuration, RetrieveOptions.builder().build());
 
-            assertThatThrownBy(() -> retriever.retrieve(new URL(server.url("/jwks.json"))).get(10, TimeUnit.SECONDS)).isInstanceOf(
-                ExecutionException.class
-            );
+            assertThatThrownBy(() -> retriever.retrieve(new URL(server.url("/jwks.json"))).get(10, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .matches(SelfSignedHttpsServer::isHandshakeFailure, "is a refused TLS handshake");
             assertThat(server.servedRequests()).isZero();
         } finally {
             vertx.close();
