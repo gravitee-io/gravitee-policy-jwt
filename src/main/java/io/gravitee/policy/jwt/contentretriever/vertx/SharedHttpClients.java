@@ -31,15 +31,21 @@ import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.net.PfxOptions;
 import io.vertx.core.net.TrustOptions;
 import java.net.URL;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import lombok.CustomLog;
 
 /**
  * Shares Vert.x HTTP clients between content retrievals. A client is bound to the Vert.x context that was current
  * when it was created, and a closed client stays referenced by that context. Creating (and closing) one client per
  * fetch therefore grows the heap on every fetch; clients are created once per distinct set of options and reused.
+ * <p>
+ * A client that no retrieval has used for {@link #IDLE_TIMEOUT} is closed and dropped, so that options no plan uses
+ * any more (an old inline trust store or password, an undeployed plan) don't keep a client and its pool forever.
  */
 @CustomLog
 public final class SharedHttpClients {
@@ -52,8 +58,25 @@ public final class SharedHttpClients {
      */
     private static final int HTTP1_MAX_POOL_SIZE = 50;
 
-    // Bounded in practice: one Vert.x instance and a handful of distinct option sets.
-    private static final Map<Key, HttpClient> CLIENTS = new ConcurrentHashMap<>();
+    /**
+     * Far longer than any fetch (timeouts are in seconds), and than the JWKS cache refresh (5 minutes), so a client
+     * is only closed when no plan has used it for a long time.
+     */
+    static final Duration IDLE_TIMEOUT = Duration.ofHours(1);
+
+    private static final long SWEEP_INTERVAL_NANOS = Duration.ofMinutes(1).toNanos();
+
+    private static final Map<Key, Entry> CLIENTS = new ConcurrentHashMap<>();
+
+    /**
+     * When the next sweep for idle clients is due, or {@code null} before the first one.
+     */
+    private static final AtomicReference<Long> NEXT_SWEEP = new AtomicReference<>();
+
+    /**
+     * Current time in nanoseconds. Replaced by tests only.
+     */
+    static LongSupplier clock = System::nanoTime;
 
     private SharedHttpClients() {}
 
@@ -70,7 +93,13 @@ public final class SharedHttpClients {
     ) {
         // TLS settings only matter for https URLs: http ones keep sharing a single client whatever they are.
         Tls tls = HTTPS_SCHEME.equalsIgnoreCase(url.getProtocol()) ? Tls.of(sslConfiguration) : null;
-        return CLIENTS.computeIfAbsent(new Key(vertx, configuration, useSystemProxy, connectTimeout, tls), key -> create(key, url));
+        long now = clock.getAsLong();
+        closeIdleClients(now);
+        // compute() runs atomically per key: a client is either marked as used here or dropped by closeIdleClients,
+        // never handed out while it is being dropped.
+        return CLIENTS.compute(new Key(vertx, configuration, useSystemProxy, connectTimeout, tls), (key, entry) ->
+            entry == null ? new Entry(create(key, url), now) : entry.usedAt(now)
+        ).client();
     }
 
     /**
@@ -78,7 +107,38 @@ public final class SharedHttpClients {
      * call creates a new one instead of handing out a closed client forever.
      */
     public static void evict(HttpClient client) {
-        CLIENTS.values().removeIf(cached -> cached == client);
+        CLIENTS.values().removeIf(cached -> cached.client() == client);
+    }
+
+    private static void closeIdleClients(long now) {
+        Long next = NEXT_SWEEP.get();
+        if ((next != null && now - next < 0) || !NEXT_SWEEP.compareAndSet(next, now + SWEEP_INTERVAL_NANOS)) {
+            return;
+        }
+        long idleTimeout = IDLE_TIMEOUT.toNanos();
+        for (Key key : CLIENTS.keySet()) {
+            HttpClient[] idle = new HttpClient[1];
+            CLIENTS.computeIfPresent(key, (k, entry) -> {
+                if (now - entry.lastUsed() < idleTimeout) {
+                    return entry;
+                }
+                idle[0] = entry.client();
+                return null;
+            });
+            if (idle[0] != null) {
+                idle[0].close();
+            }
+        }
+    }
+
+    /**
+     * Resets the registry. Tests only.
+     */
+    static void reset() {
+        CLIENTS.values().forEach(entry -> entry.client().close());
+        CLIENTS.clear();
+        NEXT_SWEEP.set(null);
+        clock = System::nanoTime;
     }
 
     public static boolean isClientClosed(Throwable throwable) {
@@ -120,6 +180,12 @@ public final class SharedHttpClients {
     /**
      * @param tls {@code null} for an http URL.
      */
+    private record Entry(HttpClient client, long lastUsed) {
+        Entry usedAt(long now) {
+            return new Entry(client, now);
+        }
+    }
+
     private record Key(Vertx vertx, Configuration configuration, boolean useSystemProxy, int connectTimeout, Tls tls) {}
 
     /**
@@ -127,9 +193,9 @@ public final class SharedHttpClients {
      */
     private record Tls(boolean trustAll, TrustStoreType type, String path, String content, String password) {
         static Tls of(SslConfiguration configuration) {
-            SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
-            SslConfiguration.TrustStore trustStore = ssl.getTrustStore() == null ? new SslConfiguration.TrustStore() : ssl.getTrustStore();
-            TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+            SslConfiguration ssl = SslConfiguration.normalized(configuration);
+            SslConfiguration.TrustStore trustStore = ssl.getTrustStore();
+            TrustStoreType type = trustStore.getType();
             Tls tls = new Tls(ssl.isTrustAll(), type, trustStore.getPath(), trustStore.getContent(), trustStore.getPassword());
             if (!tls.trustAll() && type != TrustStoreType.NONE && isBlank(tls.path()) && isBlank(tls.content())) {
                 throw new IllegalArgumentException("JWTPlugin " + type + " trust store requires a path or a content");

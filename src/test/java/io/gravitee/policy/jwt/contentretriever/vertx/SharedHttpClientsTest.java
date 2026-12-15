@@ -22,10 +22,16 @@ import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.configuration.SslConfiguration.TrustStoreType;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.RequestOptions;
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class SharedHttpClientsTest {
 
@@ -38,6 +44,7 @@ class SharedHttpClientsTest {
 
     @AfterEach
     void tearDown() {
+        SharedHttpClients.reset();
         vertx.close();
     }
 
@@ -124,13 +131,77 @@ class SharedHttpClientsTest {
         assertThat(SharedHttpClients.get(vertx, null, false, 1000, pem("/certs/a.pem"), https)).isSameAs(first);
     }
 
-    @Test
-    void should_refuse_a_trust_store_without_path_or_content() throws Exception {
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = { " " })
+    void should_refuse_a_trust_store_without_path_or_content(String path) throws Exception {
         URL https = new URL("https://idp.example.com/jwks.json");
 
-        assertThatThrownBy(() -> SharedHttpClients.get(vertx, null, false, 1000, pem(null), https)).isInstanceOf(
+        assertThatThrownBy(() -> SharedHttpClients.get(vertx, null, false, 1000, pem(path), https)).isInstanceOf(
             IllegalArgumentException.class
         );
+    }
+
+    @Test
+    void should_accept_an_incomplete_trust_store_when_trust_all_is_on() throws Exception {
+        URL https = new URL("https://idp.example.com/jwks.json");
+        SslConfiguration ssl = pem(null);
+        ssl.setTrustAll(true);
+
+        assertThat(SharedHttpClients.get(vertx, null, false, 1000, ssl, https)).isNotNull();
+    }
+
+    @Nested
+    class IdleClients {
+
+        private final AtomicLong now = new AtomicLong();
+
+        @BeforeEach
+        void useFakeClock() {
+            SharedHttpClients.clock = now::get;
+        }
+
+        @Test
+        void should_close_and_replace_a_client_unused_for_longer_than_the_idle_timeout() throws Exception {
+            URL url = new URL("https://idp.example.com/jwks.json");
+            HttpClient first = SharedHttpClients.get(vertx, null, false, 1000, pem("/certs/a.pem"), url);
+
+            now.addAndGet(SharedHttpClients.IDLE_TIMEOUT.plusMinutes(1).toNanos());
+
+            assertThat(SharedHttpClients.get(vertx, null, false, 1000, pem("/certs/a.pem"), url)).isNotSameAs(first);
+            assertClosed(first);
+        }
+
+        @Test
+        void should_close_a_client_whose_settings_no_retrieval_uses_any_more() throws Exception {
+            URL url = new URL("https://idp.example.com/jwks.json");
+            HttpClient rotatedAway = SharedHttpClients.get(vertx, null, false, 1000, pem("/certs/old.pem"), url);
+
+            now.addAndGet(SharedHttpClients.IDLE_TIMEOUT.plusMinutes(1).toNanos());
+            SharedHttpClients.get(vertx, null, false, 1000, pem("/certs/new.pem"), url);
+
+            assertClosed(rotatedAway);
+        }
+
+        @Test
+        void should_keep_a_client_used_within_the_idle_timeout() throws Exception {
+            URL url = new URL("https://idp.example.com/jwks.json");
+            HttpClient first = SharedHttpClients.get(vertx, null, false, 1000, null, url);
+            long almostIdle = SharedHttpClients.IDLE_TIMEOUT.minusMinutes(10).toNanos();
+
+            now.addAndGet(almostIdle);
+            assertThat(SharedHttpClients.get(vertx, null, false, 1000, null, url)).isSameAs(first);
+            // Idle for less than the timeout since the last use, although longer than that since the creation.
+            now.addAndGet(almostIdle);
+            assertThat(SharedHttpClients.get(vertx, null, false, 1000, null, url)).isSameAs(first);
+        }
+    }
+
+    private static void assertClosed(HttpClient client) {
+        // The same failure the retrievers recognise as a closed client, and retry on.
+        assertThatThrownBy(() -> client.request(new RequestOptions().setAbsoluteURI("http://localhost:1/")))
+            .isInstanceOf(IllegalStateException.class)
+            .matches(SharedHttpClients::isClientClosed);
     }
 
     private static SslConfiguration trustAll() {
