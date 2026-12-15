@@ -86,6 +86,14 @@ Configure the policy as follows to resolve nested values:
 **Flat-claim precedence:** If a JWT contains a top-level claim whose name literally includes a dot (e.g., `"act.repository": "flat-value"`), that flat claim takes precedence over any nested path traversal. This ensures full backward compatibility with existing tokens and configurations.
 
 
+### Issuer and audience
+
+On an MCP Proxy API, when `protectedResourceMetadata.authorizationServers` is set, no subscription is required and the `iss` claim must be exactly one of the listed values, including any trailing slash. If your authorization server issues tokens under another issuer than the one clients use for discovery (for example Microsoft Entra ID v1 and v2 tokens), list both. Every listed value is advertised to clients, so put the one to use for discovery first. On a plan that requires a subscription, the subscription ties the token to an application: the listed values are only advertised, and `iss` is not checked against them.
+
+When `audiences` is set, the `aud` claim must contain at least one of the listed values. On an MCP Proxy API with authorization servers, nothing else ties the token to this API, so `audiences` is required there: with none set, every request is rejected with `JWT_INVALID_AUDIENCE`.
+
+Such a plan is selected for any JWT. When the API has several of them, give each one a selection rule, such as `{#context.attributes['jwt'].claims['iss'] == 'https://issuer.example.com'}`.
+
 
 
 
@@ -100,5 +108,7 @@ The error keys sent by this policy are as follows:
 | JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT |
 | JWT_REVOKED |
 | JWT_INSUFFICIENT_SCOPE |
+| JWT_UNTRUSTED_ISSUER |
+| JWT_INVALID_AUDIENCE |
 
 

@@ -72,6 +72,7 @@ import java.text.ParseException;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -97,6 +98,7 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     public static final String JWT_REVOKED = "JWT_REVOKED";
     public static final String JWT_POLICY_ERROR_KEY = "JWT_POLICY_ERROR";
     public static final String JWT_INSUFFICIENT_SCOPE = "JWT_INSUFFICIENT_SCOPE";
+    public static final String JWT_UNTRUSTED_ISSUER = "JWT_UNTRUSTED_ISSUER";
 
     // Nimbus raises this message only after the signature has verified and exp is past.
     private static final String EXPIRED_JWT_MESSAGE = "Expired JWT";
@@ -107,6 +109,8 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     static final String ERROR_MSG_EMPTY_TOKEN = "Empty JWT token";
     static final String ERROR_MSG_INVALID_THUMBPRINT = "Invalid certificate bound thumbprint";
     static final String ERROR_MSG_INSUFFICIENT_SCOPE = "JWT token does not carry the required scopes";
+    static final String ERROR_MSG_UNTRUSTED_ISSUER = "JWT token was not issued by a configured authorization server";
+    static final String ERROR_MSG_NO_AUDIENCE = "No audience is configured on a JWT plan that requires no subscription";
 
     // RFC 9728 Protected Resource Metadata support
     private static final String WELL_KNOWN_OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
@@ -309,7 +313,7 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     }
 
     /**
-     * The configured issuers, blank entries dropped, so the same list gates the feature and lands in the
+     * The configured issuers, blank entries dropped, so the same list gates the feature, restricts the iss claim and lands in the
      * document - an empty issuer must not open the gate and then be advertised.
      */
     private List<String> authorizationServers() {
@@ -320,7 +324,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         return metadata
             .getAuthorizationServers()
             .stream()
-            .filter(server -> server != null && !server.isBlank())
+            .filter(Objects::nonNull)
+            .map(String::strip)
+            .filter(server -> !server.isEmpty())
             .toList();
     }
 
@@ -417,9 +423,39 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     private Single<JWTClaimsSet> handleSecurity(final BaseExecutionContext ctx) {
         return fetchJWTToken(ctx).flatMap(jwt ->
             validateToken(ctx, jwt)
+                .flatMap(claims -> validateIssuer(ctx, claims))
+                .flatMap(claims -> validateAudience(ctx, claims))
                 .flatMap(claims -> validateScopes(ctx, claims))
                 .doOnSuccess(claims -> setAuthContextInfos(ctx, jwt, claims))
         );
+    }
+
+    // With no subscription to tie the token to an application, the listed issuers do. RFC 9068 §4: exact match.
+    private Single<JWTClaimsSet> validateIssuer(BaseExecutionContext ctx, JWTClaimsSet claims) {
+        if (requireSubscription(ctx) || (claims.getIssuer() != null && authorizationServers().contains(claims.getIssuer()))) {
+            return Single.just(claims);
+        }
+        RuntimeException cause = new RuntimeException(ERROR_MSG_UNTRUSTED_ISSUER);
+        reportError(ctx, cause);
+        return interruptUnauthorized(ctx, JWT_UNTRUSTED_ISSUER, cause);
+    }
+
+    // Without a subscription, the audience is what ties the token to this API: every application of a trusted issuer
+    // could otherwise call it. No default can stand in for it: Entra ID, for one, does not reliably put the resource URL in 'aud'.
+    private Single<JWTClaimsSet> validateAudience(BaseExecutionContext ctx, JWTClaimsSet claims) {
+        List<String> audiences = configuration.getAudiences();
+        boolean noAudience = audiences == null || audiences.isEmpty();
+        if (noAudience && !requireSubscription(ctx)) {
+            RuntimeException cause = new RuntimeException(ERROR_MSG_NO_AUDIENCE);
+            reportError(ctx, cause);
+            return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
+        }
+        if (hasConfiguredAudience(claims)) {
+            return Single.just(claims);
+        }
+        RuntimeException cause = new RuntimeException(ERROR_MSG_INVALID_AUDIENCE);
+        reportError(ctx, cause);
+        return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
     }
 
     private Single<JWTClaimsSet> validateScopes(BaseExecutionContext ctx, JWTClaimsSet claims) {

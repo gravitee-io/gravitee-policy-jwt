@@ -34,6 +34,7 @@ import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.jwt.utils.ClaimPathResolver;
 import io.gravitee.policy.jwt.utils.TokenExtractor;
 import io.gravitee.policy.processing.JWTClaimsSetValidator;
+import io.gravitee.policy.v3.jwt.exceptions.InvalidAudienceException;
 import io.gravitee.policy.v3.jwt.exceptions.InvalidCertificateThumbprintException;
 import io.gravitee.policy.v3.jwt.exceptions.InvalidTokenException;
 import io.gravitee.policy.v3.jwt.jwks.URLJWKSourceResolver;
@@ -56,9 +57,12 @@ import java.net.MalformedURLException;
 import java.security.cert.X509Certificate;
 import java.text.ParseException;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import javax.net.ssl.SSLSession;
 import lombok.CustomLog;
 import org.slf4j.MDC;
@@ -88,6 +92,8 @@ public class JWTPolicyV3 {
     public static final String JWT_MISSING_TOKEN_KEY = "JWT_MISSING_TOKEN";
     public static final String JWT_INVALID_TOKEN_KEY = "JWT_INVALID_TOKEN";
     public static final String JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT = "JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT";
+    public static final String JWT_INVALID_AUDIENCE = "JWT_INVALID_AUDIENCE";
+    public static final String ERROR_MSG_INVALID_AUDIENCE = "JWT token was not issued for a configured audience";
     public static final String CLAIMS_CNF = "cnf";
     public static final String CLAIMS_CNF_X5T = "x5t#S256";
 
@@ -134,6 +140,10 @@ public class JWTPolicyV3 {
                         key = JWT_INVALID_CERTIFICATE_BOUND_THUMBPRINT;
                         log.debug(String.format(errorMessageFormat, api, request.id(), request.path(), throwable.getMessage()), throwable);
                         request.metrics().setMessage(throwable.getCause().getCause().getMessage());
+                    } else if (throwable.getCause() instanceof InvalidAudienceException) {
+                        key = JWT_INVALID_AUDIENCE;
+                        log.debug(String.format(errorMessageFormat, api, request.id(), request.path(), throwable.getMessage()), throwable);
+                        request.metrics().setMessage(throwable.getCause().getMessage());
                     } else {
                         log.error(
                             String.format(errorMessageFormat, api, request.id(), request.path(), throwable.getMessage()),
@@ -191,6 +201,22 @@ public class JWTPolicyV3 {
             MDC.remove("api");
             policyChain.failWith(PolicyResult.failure(JWT_MISSING_TOKEN_KEY, HttpStatusCode.UNAUTHORIZED_401, UNAUTHORIZED_MESSAGE));
         }
+    }
+
+    // A list of blank entries still restricts the plan, to none: dropping them would accept any audience.
+    // Surrounding whitespace is stripped: checked with Java regex, the schema pattern lets a trailing line break through.
+    protected boolean hasConfiguredAudience(JWTClaimsSet claims) {
+        List<String> audiences = configuration.getAudiences();
+        if (audiences == null || audiences.isEmpty()) {
+            return true;
+        }
+        Set<String> accepted = audiences
+            .stream()
+            .filter(Objects::nonNull)
+            .map(String::strip)
+            .filter(audience -> !audience.isEmpty())
+            .collect(Collectors.toSet());
+        return claims.getAudience().stream().anyMatch(accepted::contains);
     }
 
     protected String getClientId(JWTClaimsSet claims) {
@@ -263,6 +289,9 @@ public class JWTPolicyV3 {
                 ) {
                     keyProcessor.invalidate(token);
                     throw new InvalidCertificateThumbprintException("Confirmation method validation failed");
+                }
+                if (!hasConfiguredAudience(jwtClaimsSet)) {
+                    throw new InvalidAudienceException(ERROR_MSG_INVALID_AUDIENCE);
                 }
                 return jwtClaimsSet;
             });
