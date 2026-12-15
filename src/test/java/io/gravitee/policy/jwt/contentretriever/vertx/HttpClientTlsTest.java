@@ -24,6 +24,9 @@ import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.net.PemTrustOptions;
 import java.net.URL;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class HttpClientTlsTest {
 
@@ -77,16 +80,31 @@ class HttpClientTlsTest {
         assertThat(((PemTrustOptions) options.getTrustOptions()).getCertPaths()).containsExactly("/certs/ca.pem");
     }
 
-    @Test
-    void should_refuse_a_trust_store_without_path_or_content() {
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = { " " })
+    void should_refuse_a_trust_store_without_path_or_content(String path) {
         HttpClientOptions options = new HttpClientOptions();
 
         assertThatThrownBy(() ->
             HttpClientTls.apply(
                 options,
-                new SslConfiguration(false, new SslConfiguration.TrustStore(TrustStoreType.JKS, null, " ", null)),
+                new SslConfiguration(false, new SslConfiguration.TrustStore(TrustStoreType.JKS, path, " ", null)),
                 new URL("https://idp.example.com/jwks.json")
             )
         ).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void should_accept_an_incomplete_trust_store_when_trust_all_is_on() throws Exception {
+        HttpClientOptions options = new HttpClientOptions();
+
+        HttpClientTls.apply(
+            options,
+            new SslConfiguration(true, new SslConfiguration.TrustStore(TrustStoreType.PEM, null, null, null)),
+            new URL("https://idp.example.com/jwks.json")
+        );
+
+        assertThat(options.isTrustAll()).isTrue();
     }
 }

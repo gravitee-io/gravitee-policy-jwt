@@ -45,17 +45,31 @@ public class SslConfiguration {
     private TrustStore trustStore = new TrustStore();
 
     /**
+     * A copy in which {@code null} values are replaced by the defaults: no trust store and {@code null} type both mean
+     * {@link TrustStoreType#NONE}. The HTTP client and the shared caches read the settings through it, so that they
+     * always agree on what a set of settings is.
+     */
+    public static SslConfiguration normalized(SslConfiguration configuration) {
+        SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
+        TrustStore trustStore = ssl.getTrustStore() == null ? new TrustStore() : ssl.getTrustStore();
+        TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+        return new SslConfiguration(
+            ssl.isTrustAll(),
+            new TrustStore(type, trustStore.getPath(), trustStore.getContent(), trustStore.getPassword())
+        );
+    }
+
+    /**
      * Identifies the TLS settings in shared caches, so that what one set of settings retrieved is never served to
      * another. {@code null} values count as the defaults. Only a digest is returned: no content or password in clear.
      */
     public static String cacheKey(SslConfiguration configuration) {
-        SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
-        TrustStore trustStore = ssl.getTrustStore() == null ? new TrustStore() : ssl.getTrustStore();
-        TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+        SslConfiguration ssl = normalized(configuration);
+        TrustStore trustStore = ssl.getTrustStore();
         StringBuilder fields = new StringBuilder();
         for (String field : new String[] {
             String.valueOf(ssl.isTrustAll()),
-            type.name(),
+            trustStore.getType().name(),
             trustStore.getPath(),
             trustStore.getContent(),
             trustStore.getPassword(),

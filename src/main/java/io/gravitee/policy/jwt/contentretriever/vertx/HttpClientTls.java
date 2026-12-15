@@ -49,9 +49,9 @@ public final class HttpClientTls {
             return;
         }
 
-        SslConfiguration ssl = configuration == null ? new SslConfiguration() : configuration;
-        SslConfiguration.TrustStore trustStore = ssl.getTrustStore() == null ? new SslConfiguration.TrustStore() : ssl.getTrustStore();
-        TrustStoreType type = trustStore.getType() == null ? TrustStoreType.NONE : trustStore.getType();
+        SslConfiguration ssl = SslConfiguration.normalized(configuration);
+        SslConfiguration.TrustStore trustStore = ssl.getTrustStore();
+        TrustStoreType type = trustStore.getType();
         options.setSsl(true);
 
         if (ssl.isTrustAll()) {
