@@ -300,6 +300,13 @@ policy:
 
 ## Changelog
 
+#### [8.1.9](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.8...8.1.9) (2026-12-15)
+
+
+##### Bug Fixes
+
+* reject tokens whose issuer or audience the plan does not accept ([#192](https://github.com/gravitee-io/gravitee-policy-jwt/issues/192)) ([d6d5364](https://github.com/gravitee-io/gravitee-policy-jwt/commit/d6d5364e708c352bca605703120897c3732a146d))
+
 #### [8.1.8](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.7...8.1.8) (2026-12-03)
 
 
