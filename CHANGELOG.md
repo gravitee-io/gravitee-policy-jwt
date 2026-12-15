@@ -1,3 +1,10 @@
+## [8.1.10](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.9...8.1.10) (2026-12-15)
+
+
+### Bug Fixes
+
+* **jwt:** validate JWKS and revocation list certificates by default, add TLS options ([4fa9614](https://github.com/gravitee-io/gravitee-policy-jwt/commit/4fa96144b46be2aa5d45010dcfe89ecad88c5761))
+
 ## [8.1.9](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.8...8.1.9) (2026-12-15)
 
 
