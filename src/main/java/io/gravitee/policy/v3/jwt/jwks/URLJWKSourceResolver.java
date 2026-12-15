@@ -21,6 +21,7 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.Resource;
 import io.gravitee.el.TemplateEngine;
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.processing.ClaimsCacheScope;
 import io.gravitee.policy.v3.jwt.jwks.retriever.ResourceRetriever;
 import java.net.MalformedURLException;
@@ -44,14 +45,30 @@ public class URLJWKSourceResolver<C extends SecurityContext> implements JWKSourc
     private final URL jwksUrl;
     private final ResourceRetriever resourceRetriever;
     private final ClaimsCacheScope claimsCacheScope;
+    private final CacheKey cacheKey;
 
-    static final ConcurrentHashMap<String, CachedJWKSource> cache = new ConcurrentHashMap<>();
+    /**
+     * Shared by all resolvers. Keyed by url and TLS settings: keys retrieved with some TLS settings are never served to
+     * resolvers using other ones.
+     */
+    static final ConcurrentHashMap<CacheKey, CachedJWKSource> cache = new ConcurrentHashMap<>();
+
+    record CacheKey(String url, String tls) {}
 
     public URLJWKSourceResolver(TemplateEngine templateEngine, String url, ResourceRetriever resourceRetriever)
+        throws MalformedURLException {
+        this(templateEngine, url, resourceRetriever, null);
+    }
+
+    /**
+     * @param ssl the TLS settings the resource retriever uses.
+     */
+    public URLJWKSourceResolver(TemplateEngine templateEngine, String url, ResourceRetriever resourceRetriever, SslConfiguration ssl)
         throws MalformedURLException {
         this.jwksUrl = new URL(templateEngine.getValue(url, String.class));
         this.resourceRetriever = resourceRetriever;
         this.claimsCacheScope = ClaimsCacheScope.ofKeySource(jwksUrl.toString());
+        this.cacheKey = new CacheKey(jwksUrl.toString(), SslConfiguration.cacheKey(ssl));
     }
 
     @Override
@@ -61,7 +78,7 @@ public class URLJWKSourceResolver<C extends SecurityContext> implements JWKSourc
 
     @Override
     public CompletableFuture<JWKSource<C>> resolve() {
-        CachedJWKSource cachedJWKSource = cache.get(jwksUrl.toString());
+        CachedJWKSource cachedJWKSource = cache.get(cacheKey);
         if (cachedJWKSource != null && !isCacheExpired(cachedJWKSource)) {
             return CompletableFuture.completedFuture(cachedJWKSource.getJwkSource());
         }
@@ -87,7 +104,7 @@ public class URLJWKSourceResolver<C extends SecurityContext> implements JWKSourc
         try {
             JWKSet parsedJWKSet = JWKSet.parse(resource.getContent());
             ImmutableJWKSet<C> immutableJWKSet = new ImmutableJWKSet<>(parsedJWKSet);
-            cache.put(jwksUrl.toString(), new CachedJWKSource(immutableJWKSet));
+            cache.put(cacheKey, new CachedJWKSource(immutableJWKSet));
             return CompletableFuture.completedFuture(immutableJWKSet);
         } catch (ParseException e) {
             return CompletableFuture.failedFuture(e);

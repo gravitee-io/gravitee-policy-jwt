@@ -15,6 +15,7 @@
  */
 package io.gravitee.policy.v3.jwt.jwks.retriever;
 
+import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import java.util.Optional;
 import lombok.Builder;
 import lombok.Value;
@@ -34,9 +35,14 @@ public class RetrieveOptions {
     Integer connectTimeout;
     Long requestTimeout;
     boolean followRedirects;
+    SslConfiguration ssl;
 
     public int getConnectTimeout() {
         return Optional.ofNullable(connectTimeout).orElse(DEFAULT_CONNECT_TIMEOUT);
+    }
+
+    public SslConfiguration getSsl() {
+        return Optional.ofNullable(ssl).orElseGet(SslConfiguration::new);
     }
 
     public long getRequestTimeout() {
