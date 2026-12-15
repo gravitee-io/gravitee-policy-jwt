@@ -79,17 +79,20 @@ class VertxContentRetrieverTlsTest {
         void should_refuse_a_self_signed_certificate() {
             int served = server.servedRequests();
 
-            retrieve(null).assertError(Throwable.class);
+            retrieve(null).assertError(SelfSignedHttpsServer::isHandshakeFailure);
 
             assertThat(server.servedRequests()).isEqualTo(served);
         }
 
         @Test
         void should_refuse_a_self_signed_certificate_when_ssl_settings_are_empty() {
+            int served = server.servedRequests();
             SslConfiguration ssl = new SslConfiguration();
             ssl.setTrustStore(null);
 
-            retrieve(ssl).assertError(Throwable.class);
+            retrieve(ssl).assertError(SelfSignedHttpsServer::isHandshakeFailure);
+
+            assertThat(server.servedRequests()).isEqualTo(served);
         }
     }
 
@@ -134,9 +137,39 @@ class VertxContentRetrieverTlsTest {
         void should_refuse_a_certificate_the_trust_store_does_not_contain() {
             int served = otherServer.servedRequests();
 
-            retrieve(trustStore(TrustStoreType.PEM, server.certificatePath(), null, null), otherServer).assertError(Throwable.class);
+            retrieve(trustStore(TrustStoreType.PEM, server.certificatePath(), null, null), otherServer).assertError(
+                SelfSignedHttpsServer::isHandshakeFailure
+            );
 
             assertThat(otherServer.servedRequests()).isEqualTo(served);
+        }
+
+        @Test
+        void should_refuse_a_trusted_certificate_issued_for_another_host() {
+            int served = server.servedRequests();
+
+            retrieve(trustStore(TrustStoreType.PEM, server.certificatePath(), null, null), server.urlByIpAddress("/jwks.json")).assertError(
+                SelfSignedHttpsServer::isHandshakeFailure
+            );
+
+            assertThat(server.servedRequests()).isEqualTo(served);
+        }
+
+        @Test
+        void should_use_the_pem_path_when_both_path_and_content_are_set() {
+            retrieve(trustStore(TrustStoreType.PEM, server.certificatePath(), "not a certificate", null)).assertValue(content ->
+                content.content().equals(JWKS_JSON)
+            );
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = { "JKS", "PKCS12" })
+        void should_use_the_key_store_path_when_both_path_and_content_are_set(String type) throws Exception {
+            String path = server.trustStoreFile(type).toString();
+
+            retrieve(trustStore(TrustStoreType.valueOf(type), path, "bm90IGEga2V5IHN0b3Jl", TRUST_STORE_PASSWORD)).assertValue(content ->
+                content.content().equals(JWKS_JSON)
+            );
         }
 
         @ParameterizedTest
@@ -148,6 +181,15 @@ class VertxContentRetrieverTlsTest {
 
     @Nested
     class TrustAll {
+
+        @ParameterizedTest
+        @ValueSource(strings = { "PEM", "JKS", "PKCS12" })
+        void should_ignore_an_incomplete_trust_store(String type) {
+            SslConfiguration ssl = trustStore(TrustStoreType.valueOf(type), null, null, null);
+            ssl.setTrustAll(true);
+
+            retrieve(ssl).assertValue(content -> content.content().equals(JWKS_JSON));
+        }
 
         @Test
         void should_accept_a_self_signed_certificate_and_log_a_warning() {
@@ -193,8 +235,12 @@ class VertxContentRetrieverTlsTest {
     }
 
     private TestObserver<Content> retrieve(SslConfiguration ssl, SelfSignedHttpsServer target) {
+        return retrieve(ssl, target.url("/jwks.json"));
+    }
+
+    private TestObserver<Content> retrieve(SslConfiguration ssl, String url) {
         return new VertxContentRetriever(vertx, null, RetrieveOptions.builder().ssl(ssl).build(), null)
-            .retrieve(target.url("/jwks.json"))
+            .retrieve(url)
             .test()
             .awaitDone(10, TimeUnit.SECONDS);
     }
