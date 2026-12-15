@@ -17,13 +17,21 @@ package io.gravitee.policy.jwt.contentretriever.vertx;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import io.gravitee.policy.jwt.configuration.SslConfiguration;
 import io.gravitee.policy.jwt.configuration.SslConfiguration.TrustStoreType;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.internal.CloseFuture;
+import io.vertx.core.internal.VertxInternal;
+import io.vertx.core.net.ProxyOptions;
+import java.lang.reflect.Field;
 import java.net.URL;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -184,6 +192,22 @@ class SharedHttpClientsTest {
         }
 
         @Test
+        void should_release_closed_clients_from_the_vertx_instance() throws Exception {
+            URL url = new URL("https://idp.example.com/jwks.json");
+            int before = clientsHeldBy(vertx);
+
+            // Every fetch comes after the idle timeout: each one closes the previous client and creates a new one.
+            for (int i = 0; i < 100; i++) {
+                SharedHttpClients.get(vertx, null, false, 1000, null, url);
+                now.addAndGet(SharedHttpClients.IDLE_TIMEOUT.plusMinutes(1).toNanos());
+            }
+
+            await()
+                .atMost(5, TimeUnit.SECONDS)
+                .until(() -> clientsHeldBy(vertx) - before <= 1);
+        }
+
+        @Test
         void should_keep_a_client_used_within_the_idle_timeout() throws Exception {
             URL url = new URL("https://idp.example.com/jwks.json");
             HttpClient first = SharedHttpClients.get(vertx, null, false, 1000, null, url);
@@ -194,6 +218,66 @@ class SharedHttpClientsTest {
             // Idle for less than the timeout since the last use, although longer than that since the creation.
             now.addAndGet(almostIdle);
             assertThat(SharedHttpClients.get(vertx, null, false, 1000, null, url)).isSameAs(first);
+        }
+    }
+
+    @Nested
+    class ClientName {
+
+        private static final SslConfiguration DEFAULT_TLS = new SslConfiguration();
+
+        @Test
+        void should_be_the_same_for_the_same_options() {
+            assertThat(SharedHttpClients.clientName(1000, proxy("proxy.example.com"), pem("/certs/a.pem"))).isEqualTo(
+                SharedHttpClients.clientName(1000, proxy("proxy.example.com"), pem("/certs/a.pem"))
+            );
+        }
+
+        @Test
+        void should_differ_when_any_option_differs() {
+            String reference = SharedHttpClients.clientName(1000, null, DEFAULT_TLS);
+
+            assertThat(
+                List.of(
+                    SharedHttpClients.clientName(2000, null, DEFAULT_TLS),
+                    SharedHttpClients.clientName(1000, proxy("proxy.example.com"), DEFAULT_TLS),
+                    SharedHttpClients.clientName(1000, null, null),
+                    SharedHttpClients.clientName(1000, null, trustAll()),
+                    SharedHttpClients.clientName(1000, null, pem("/certs/a.pem"))
+                )
+            ).doesNotContain(reference);
+            assertThat(SharedHttpClients.clientName(1000, proxy("a.example.com"), DEFAULT_TLS)).isNotEqualTo(
+                SharedHttpClients.clientName(1000, proxy("b.example.com"), DEFAULT_TLS)
+            );
+        }
+
+        @Test
+        void should_not_contain_secrets() {
+            ProxyOptions proxy = proxy("proxy.example.com").setPassword("proxy-secret");
+            SslConfiguration ssl = new SslConfiguration(
+                false,
+                new SslConfiguration.TrustStore(TrustStoreType.JKS, null, "inline-store", "store-secret")
+            );
+
+            assertThat(SharedHttpClients.clientName(1000, proxy, ssl)).doesNotContain("proxy-secret", "inline-store", "store-secret");
+        }
+
+        private static ProxyOptions proxy(String host) {
+            return new ProxyOptions().setHost(host).setPort(3128);
+        }
+    }
+
+    /**
+     * How many closeables the Vert.x instance holds until it is closed. Vert.x has no public API for it, so this reads
+     * its internal state: if a Vert.x upgrade changes it, this fails instead of passing silently.
+     */
+    private static int clientsHeldBy(Vertx vertx) throws Exception {
+        CloseFuture closeFuture = ((VertxInternal) vertx).closeFuture();
+        Field children = CloseFuture.class.getDeclaredField("children");
+        children.setAccessible(true);
+        synchronized (closeFuture) {
+            Map<?, ?> held = (Map<?, ?>) children.get(closeFuture);
+            return held == null ? 0 : held.size();
         }
     }
 

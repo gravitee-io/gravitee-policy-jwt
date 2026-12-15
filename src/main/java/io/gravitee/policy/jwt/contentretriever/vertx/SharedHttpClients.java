@@ -29,10 +29,15 @@ import io.vertx.core.net.JksOptions;
 import io.vertx.core.net.KeyStoreOptionsBase;
 import io.vertx.core.net.PemTrustOptions;
 import io.vertx.core.net.PfxOptions;
+import io.vertx.core.net.ProxyOptions;
 import io.vertx.core.net.TrustOptions;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,6 +51,9 @@ import lombok.CustomLog;
  * <p>
  * A client that no retrieval has used for {@link #IDLE_TIMEOUT} is closed and dropped, so that options no plan uses
  * any more (an old inline trust store or password, an undeployed plan) don't keep a client and its pool forever.
+ * Clients are created as shared, named Vert.x clients: on Vert.x 5.0.x, closing a plain client doesn't release it
+ * from the Vert.x instance, whereas closing the last reference to a shared one does. The name is derived from every
+ * option that shapes the client, because clients with the same name share one underlying client.
  */
 @CustomLog
 public final class SharedHttpClients {
@@ -174,18 +182,47 @@ public final class SharedHttpClients {
             }
         }
 
+        options
+            .setShared(true)
+            .setName(
+                clientName(options.getConnectTimeout(), options.getProxyOptions(), key.tls() == null ? null : key.tls().toConfiguration())
+            );
         return key.vertx().createHttpClient(options, new PoolOptions().setHttp1MaxSize(HTTP1_MAX_POOL_SIZE));
     }
 
     /**
-     * @param tls {@code null} for an http URL.
+     * Name of the shared Vert.x client for these options. Two sets of options give the same name only when they build
+     * the same client. A digest, so that no proxy password, trust store content or password appears in it.
+     *
+     * @param ssl {@code null} for an http URL.
      */
+    static String clientName(int connectTimeout, ProxyOptions proxyOptions, SslConfiguration ssl) {
+        String options =
+            "connectTimeout=" +
+            connectTimeout +
+            ";proxy=" +
+            (proxyOptions == null ? "none" : proxyOptions.toJson().encode()) +
+            ";tls=" +
+            (ssl == null ? "none" : SslConfiguration.cacheKey(ssl));
+        try {
+            return (
+                "gravitee-policy-jwt-" +
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(options.getBytes(StandardCharsets.UTF_8)))
+            );
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
     private record Entry(HttpClient client, long lastUsed) {
         Entry usedAt(long now) {
             return new Entry(client, now);
         }
     }
 
+    /**
+     * @param tls {@code null} for an http URL.
+     */
     private record Key(Vertx vertx, Configuration configuration, boolean useSystemProxy, int connectTimeout, Tls tls) {}
 
     /**
@@ -201,6 +238,10 @@ public final class SharedHttpClients {
                 throw new IllegalArgumentException("JWTPlugin " + type + " trust store requires a path or a content");
             }
             return tls;
+        }
+
+        SslConfiguration toConfiguration() {
+            return new SslConfiguration(trustAll, new SslConfiguration.TrustStore(type, path, content, password));
         }
 
         /**

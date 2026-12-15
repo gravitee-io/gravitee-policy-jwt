@@ -211,6 +211,19 @@ class VertxContentRetrieverTlsTest {
         }
 
         @Test
+        void should_not_let_retrievals_with_other_settings_trust_all_certificates() {
+            SslConfiguration ssl = new SslConfiguration();
+            ssl.setTrustAll(true);
+            retrieve(ssl).assertValue(content -> content.content().equals(JWKS_JSON));
+            int served = server.servedRequests();
+
+            // Same Vert.x instance: a retrieval with the default settings must not reuse the trust-all client.
+            retrieve(null).assertError(SelfSignedHttpsServer::isHandshakeFailure);
+
+            assertThat(server.servedRequests()).isEqualTo(served);
+        }
+
+        @Test
         void should_not_log_a_warning_when_trust_all_is_off() {
             Logger logger = (Logger) LoggerFactory.getLogger(SharedHttpClients.class);
             ListAppender<ILoggingEvent> appender = new ListAppender<>();
