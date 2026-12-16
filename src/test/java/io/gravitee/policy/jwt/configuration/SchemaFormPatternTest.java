@@ -25,8 +25,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 /**
- * Audiences and authorization servers are compared exactly with the token claims, so a value the form accepts with
- * stray whitespace would match no token. JSON Schema applies a pattern as an unanchored search, as {@code find()} does.
+ * Audiences and authorization servers are compared with the token claims once their surrounding whitespace is stripped,
+ * so the form accepts it, but refuses a blank entry or whitespace inside a value, which would match no token.
+ * JSON Schema applies a pattern as an unanchored search, as {@code find()} does.
  */
 class SchemaFormPatternTest {
 
@@ -35,15 +36,18 @@ class SchemaFormPatternTest {
         delimiter = '|',
         value = {
             "/properties/audiences/items/pattern|api://mcp-server|true",
-            "/properties/audiences/items/pattern|'api://mcp-server '|false",
-            "/properties/audiences/items/pattern|' api://mcp-server'|false",
+            "/properties/audiences/items/pattern|'api://mcp-server '|true",
+            "/properties/audiences/items/pattern|' api://mcp-server'|true",
+            "/properties/audiences/items/pattern|'api://mcp server'|false",
             "/properties/audiences/items/pattern|' '|false",
+            "/properties/audiences/items/pattern|''|false",
             "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|https://issuer.example/|true",
-            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|'https://issuer.example/ '|false",
+            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|' https://issuer.example/ '|true",
+            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|'https://issuer.example/ tenant'|false",
             "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|' '|false",
         }
     )
-    void should_accept_only_values_without_whitespace(String patternPointer, String value, boolean accepted) throws Exception {
+    void should_accept_one_value_surrounded_by_optional_whitespace(String patternPointer, String value, boolean accepted) throws Exception {
         String pattern = schema().at(patternPointer).asText(null);
 
         assertThat(pattern).isNotNull();

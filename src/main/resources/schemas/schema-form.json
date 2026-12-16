@@ -279,7 +279,7 @@
             "items": {
                 "type": "string",
                 "title": "Audience",
-                "pattern": "^\\S+$"
+                "pattern": "^\\s*\\S+\\s*$"
             }
         },
         "protectedResourceMetadata": {
@@ -293,7 +293,7 @@
                     "type": "array",
                     "items": {
                         "type": "string",
-                        "pattern": "^\\S+$"
+                        "pattern": "^\\s*\\S+\\s*$"
                     }
                 }
             },
