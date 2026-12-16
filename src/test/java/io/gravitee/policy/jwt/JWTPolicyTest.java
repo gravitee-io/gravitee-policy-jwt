@@ -55,6 +55,7 @@ import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWT;
 import com.nimbusds.jwt.JWTClaimNames;
 import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.PlainJWT;
 import com.nimbusds.jwt.proc.BadJWTException;
 import com.nimbusds.jwt.proc.JWTProcessor;
 import io.gravitee.common.http.HttpStatusCode;
@@ -1377,6 +1378,60 @@ class JWTPolicyTest {
                 assertThat(securityToken.isInvalid()).isTrue();
                 return true;
             });
+    }
+
+    @Test
+    void extractSecurityToken_should_leave_a_plan_requiring_no_subscription_to_the_next_plan_when_the_issuer_is_not_listed() {
+        givenAnMcpProxy();
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("https://another-issuer.example"));
+        givenBearerToken(TOKEN);
+
+        final TestObserver<SecurityToken> obs = cut.extractSecurityToken(ctx).test();
+
+        obs.assertComplete().assertValue(SecurityToken::isInvalid);
+    }
+
+    @Test
+    void extractSecurityToken_should_leave_a_plan_requiring_no_subscription_to_the_next_plan_when_the_token_has_no_issuer() {
+        givenAnMcpProxy();
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+        givenBearerToken(new PlainJWT(new JWTClaimsSet.Builder().subject("unit-test").audience("unit-test").build()).serialize());
+
+        final TestObserver<SecurityToken> obs = cut.extractSecurityToken(ctx).test();
+
+        obs.assertComplete().assertValue(SecurityToken::isInvalid);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { ISSUER, " " + ISSUER + "\n" })
+    void extractSecurityToken_should_select_a_plan_requiring_no_subscription_when_the_issuer_is_listed(String listedIssuer) {
+        givenAnMcpProxy();
+        when(configuration.getProtectedResourceMetadata()).thenReturn(
+            metadataConfiguration("https://another-issuer.example", listedIssuer)
+        );
+        givenBearerToken(TOKEN);
+
+        final TestObserver<SecurityToken> obs = cut.extractSecurityToken(ctx).test();
+
+        obs.assertComplete().assertValue(token -> !token.isInvalid() && "unit-test".equals(token.getTokenValue()));
+    }
+
+    @Test
+    void extractSecurityToken_should_not_check_the_issuer_on_a_plan_requiring_a_subscription() {
+        when(ctx.getInternalAttribute(InternalContextAttributes.ATTR_INTERNAL_API_TYPE)).thenReturn(ApiType.PROXY.name());
+        lenient().when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("https://another-issuer.example"));
+        givenBearerToken(TOKEN);
+
+        final TestObserver<SecurityToken> obs = cut.extractSecurityToken(ctx).test();
+
+        obs.assertComplete().assertValue(token -> !token.isInvalid() && "unit-test".equals(token.getTokenValue()));
+    }
+
+    private void givenBearerToken(String token) {
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(ctx.request()).thenReturn(request);
+        when(request.headers()).thenReturn(headers);
+        when(headers.getAll(HttpHeaderNames.AUTHORIZATION)).thenReturn(List.of("Bearer " + token));
     }
 
     @Test

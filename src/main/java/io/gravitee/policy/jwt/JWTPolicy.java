@@ -398,6 +398,12 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
 
         if (jwtToken != null) {
             ctx.setAttribute(CONTEXT_ATTRIBUTE_JWT, jwtToken);
+            // With no subscription to match, the issuer is what tells this plan's tokens apart: an invalid token lets the
+            // security chain try the API's other plans. The claims are not verified yet, which is enough to pick a plan:
+            // the plan picked still verifies the token in full.
+            if (!requireSubscription(ctx) && !authorizationServers().contains(getIssuer(jwtToken))) {
+                return Maybe.just(SecurityToken.invalid(SecurityToken.TokenType.CLIENT_ID));
+            }
             String clientId = getClientId(jwtToken);
             if (clientId != null) {
                 return Maybe.just(SecurityToken.forClientId(clientId));
@@ -406,6 +412,18 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         }
 
         return Maybe.empty();
+    }
+
+    private String getIssuer(LazyJWT jwtToken) {
+        try {
+            JWT jwt = jwtToken.getDelegate();
+            if (jwt != null) {
+                return jwt.getJWTClaimsSet().getIssuer();
+            }
+        } catch (ParseException e) {
+            log.debug("Failed to parse JWT claim set while looking for its issuer", e);
+        }
+        return null;
     }
 
     private String getClientId(LazyJWT jwtToken) {
