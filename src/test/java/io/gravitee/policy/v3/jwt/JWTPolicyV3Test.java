@@ -28,6 +28,7 @@ import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.common.util.LinkedMultiValueMap;
 import io.gravitee.common.util.MultiValueMap;
 import io.gravitee.el.TemplateEngine;
+import io.gravitee.el.exceptions.ExpressionEvaluationException;
 import io.gravitee.gateway.api.ExecutionContext;
 import io.gravitee.gateway.api.Request;
 import io.gravitee.gateway.api.Response;
@@ -37,6 +38,7 @@ import io.gravitee.policy.jwt.alg.Signature;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.v3.jwt.resolver.KeyResolver;
 import io.gravitee.reporter.api.http.Metrics;
+import io.reactivex.rxjava3.core.Maybe;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.Date;
@@ -47,6 +49,8 @@ import net.minidev.json.JSONObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.env.Environment;
@@ -663,6 +667,94 @@ public abstract class JWTPolicyV3Test {
         executePolicy(configuration, request, response, executionContext, policyChain);
 
         verify(policyChain, times(1)).doNext(request, response);
+    }
+
+    @Test
+    void should_accept_a_token_carrying_the_audience_resolved_for_the_request() throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience(List.of("api://other", "api://acme")).build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://{#tenant}"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+        when(templateEngine.eval("api://{#tenant}", String.class)).thenReturn(Maybe.just("api://acme"));
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verify(policyChain, times(1)).doNext(request, response);
+    }
+
+    @Test
+    void should_reject_a_token_issued_for_the_audience_of_another_request() throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience("api://acme").build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://{#tenant}"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+        when(templateEngine.eval("api://{#tenant}", String.class)).thenReturn(Maybe.just("api://other"));
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verifyRejectedForAudience();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "error", "empty", "blank" })
+    void should_reject_any_token_when_configured_audiences_resolve_to_nothing(String resolution) throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience(List.of("api://{#tenant}", "", "api://acme")).build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://{#tenant}"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+        when(templateEngine.eval("api://{#tenant}", String.class)).thenReturn(
+            switch (resolution) {
+                case "error" -> Maybe.error(new ExpressionEvaluationException("api://{#tenant}"));
+                case "empty" -> Maybe.empty();
+                default -> Maybe.just(" ");
+            }
+        );
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verifyRejectedForAudience();
+    }
+
+    @Test
+    void should_not_evaluate_static_audiences() throws Exception {
+        String jwt = sign(getJsonWebTokenBuilder(7200).audience("api://my-api").build());
+
+        HttpHeaders headers = HttpHeaders.create().set("Authorization", "Bearer " + jwt);
+        when(request.headers()).thenReturn(headers);
+        when(configuration.getPublicKeyResolver()).thenReturn(KeyResolver.GIVEN_KEY);
+        when(configuration.getResolverParameter()).thenReturn(getSignatureKey());
+        when(configuration.getAudiences()).thenReturn(List.of("api://my-api"));
+        when(executionContext.getTemplateEngine()).thenReturn(templateEngine);
+        when(templateEngine.getValue(getSignatureKey(), String.class)).thenReturn(getSignatureKey());
+
+        executePolicy(configuration, request, response, executionContext, policyChain);
+
+        verify(policyChain, times(1)).doNext(request, response);
+        verify(templateEngine, never()).eval(anyString(), any());
+    }
+
+    private void verifyRejectedForAudience() {
+        verify(policyChain, times(1)).failWith(
+            argThat(
+                result -> result.statusCode() == HttpStatusCode.UNAUTHORIZED_401 && JWTPolicyV3.JWT_INVALID_AUDIENCE.equals(result.key())
+            )
+        );
+        verify(policyChain, never()).doNext(request, response);
     }
 
     @Test

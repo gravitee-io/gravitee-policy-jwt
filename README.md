@@ -103,6 +103,45 @@ When `audiences` is set, the `aud` claim must contain at least one of the listed
 
 Such a plan is selected for any JWT. When the API has several of them, give each one a selection rule, such as `{#context.attributes['jwt'].claims['iss'] == 'https://issuer.example.com'}`.
 
+### Expressions in authorization servers and audiences
+
+Each entry of `protectedResourceMetadata.authorizationServers` and of `audiences` can hold a Gravitee Expression Language (EL) expression, resolved on every request. A multi-tenant MCP Proxy can then serve each host from its own realm of the authorization server:
+
+```json
+{
+    "protectedResourceMetadata": {
+        "authorizationServers": ["https://idp.example.com/realms/{#request.host.split('[.:]')[0]}"]
+    },
+    "audiences": ["https://{#request.host.split(':')[0]}/mcp"]
+}
+```
+
+A request to `tenant-a.mcp.example.com` then trusts tokens issued by `https://idp.example.com/realms/tenant-a` for the audience `https://tenant-a.mcp.example.com/mcp`, and its metadata document advertises that realm.
+
+Each realm signs with its own keys, so build the JWKS URL (`resolverParameter`, which also supports EL) from the same realm label, for example `https://idp.example.com/realms/{#request.host.split('[.:]')[0]}/protocol/openid-connect/certs`.
+
+- An entry without `{#` is used as it is: no expression is evaluated, and the plan behaves as without expression support.
+- An expression must not contain spaces: the plan form refuses whitespace inside a value. Use method calls such as `.matches('…')` and `.split('…')`, and write operators without surrounding spaces.
+- `#request.host` includes the port when the client sends one, for example `tenant-a.mcp.example.com:8443`. Use `{#request.host.split(':')[0]}` for the host name alone, or `{#request.host.split('[.:]')[0]}` for its first label.
+- Host names are case-insensitive and clients may send them in any case. An expression is case-sensitive, so a host in another case resolves to another value, which no token matches. Add `.toLowerCase()`, as in `{#request.host.toLowerCase().split('[.:]')[0]}`, to accept any case.
+- An expression that fails to evaluate, or resolves to nothing or to a blank value, is ignored. A resolved authorization server must also be an absolute `http` or `https` URL with a host, neither query nor fragment, and no `.` or `..` path segment, or it is ignored. Duplicates are dropped.
+- Plan selection, the `iss` check, the metadata document and the `resource_metadata` hint all use the authorization servers resolved for the request. When none resolves, the plan takes no token (they are left to the API's other plans, and the gateway answers 401 if none takes them), no metadata document is served, and the `WWW-Authenticate` challenge carries no `resource_metadata`. When the configured audiences resolve to nothing, every token is rejected with `JWT_INVALID_AUDIENCE`: an empty resolution never means "any audience".
+- Whether the plan requires a subscription depends on the configured entries only, never on what they resolve to.
+
+**Recommended pattern.** Keep the base URL of the authorization server fixed and take only the realm label from the request, ideally checked against the host names you serve:
+
+```
+{#request.host.matches('[a-z0-9-]+[.]mcp[.]example[.]com(:[0-9]+)?')?'https://idp.example.com/realms/'+#request.host.split('[.:]')[0]:null}
+```
+
+A host that does not match resolves to nothing, so this plan takes none of its tokens. Never take the host of the authorization server from the request, as in `https://{#request.host}/…`: the client chooses `Host`, and would then choose the issuer the plan trusts.
+
+**Tenant isolation.** Derive the realm from the same value the backend uses to route tenants: `Host`, `X-Forwarded-Host` or the path. If the plan picks the realm from one value and the backend routes on another, a token issued for one tenant can reach another tenant.
+
+**Proxies that rewrite `Host`.** When a load balancer or an ingress in front of the gateway rewrites `Host`, `#request.host` is no longer what the client sent, and every tenant resolves to the same value. Make the proxy keep the original `Host`, or read the header it forwards it in, such as `{#request.headers['X-Forwarded-Host'][0]}`, only if that proxy always sets the header and clients cannot set it themselves.
+
+**Caching.** The metadata document and the challenge depend on `Host`. A cache or CDN in front of the gateway must include `Host` in its cache key, or it serves one tenant's document to another.
+
 
 
 
@@ -196,7 +235,7 @@ policy:
 #### 
 | Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Default  | Description  |
 |:----------------------|:-----------------------|:----------:|:---------|:-------------|
-| Audiences<br>`audiences`| array (string)|  | | Accept only tokens whose 'aud' claim contains at least one of these values. Use the value your authorization server puts in 'aud' for this API, which is not always the API URL. Required on an MCP Proxy API with authorization servers, where no subscription is required. Elsewhere, leave empty to accept any audience.|
+| Audiences<br>`audiences`| array (string)|  | | Accept only tokens whose 'aud' claim contains at least one of these values. Use the value your authorization server puts in 'aud' for this API, which is not always the API URL. Required on an MCP Proxy API with authorization servers, where no subscription is required. Elsewhere, leave empty to accept any audience. A value can be an Expression Language template resolved for each request, such as https://{#request.host.split(':')[0]}/mcp: configured audiences that resolve to nothing reject every token.|
 | Check scopes<br>`checkRequiredScopes`| boolean|  | | Check required scopes to access the resource|
 | Client ID claim<br>`clientIdClaim`| string|  | | Claim where the client ID can be extracted. Supports dot-notation for nested claims (e.g. 'act.repository'). A flat claim whose name literally contains a dot takes precedence. Configuring this field will override the standard behavior.|
 | Confirmation Method Validation<br>`confirmationMethodValidation`| object|  | | <br/>See "Confirmation Method Validation" section.|
@@ -236,7 +275,7 @@ policy:
 #### Protected resource metadata (Object)
 | Name <br>`json name`  | Type <br>`constraint`  | Mandatory  | Description  |
 |:----------------------|:-----------------------|:----------:|:-------------|
-| Authorization servers<br>`authorizationServers`| array (string)|  | Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. On an MCP Proxy API, no subscription is then required, the token's 'iss' claim must be one of these values and at least one audience must be configured. Leave empty to serve no metadata document.|
+| Authorization servers<br>`authorizationServers`| array (string)|  | Issuer URLs of the authorization servers that sign the JWTs. Take each value from the 'issuer' field of the authorization server's own discovery document, so it cannot drift from the JWKS URL configured above. On an MCP Proxy API, no subscription is then required, the token's 'iss' claim must be one of these values and at least one audience must be configured. Leave empty to serve no metadata document. A value can be an Expression Language template resolved for each request, such as https://idp.example.com/realms/{#request.host.split('[.:]')[0]}: values that do not resolve to an absolute http(s) URL are ignored, and when none resolves, no document is served and the plan takes no token.|
 
 
 #### Revocation Check (Object)

@@ -57,6 +57,7 @@ import io.gravitee.policy.jwt.jwk.source.JWKSUrlJWKSourceResolver;
 import io.gravitee.policy.jwt.revocation.RevocationChecker;
 import io.gravitee.policy.jwt.revocation.RevocationCheckerFactory;
 import io.gravitee.policy.jwt.utils.ClaimPathResolver;
+import io.gravitee.policy.jwt.utils.TemplatedValues;
 import io.gravitee.policy.jwt.utils.TokenExtractor;
 import io.gravitee.policy.processing.ClaimsCacheScope;
 import io.gravitee.policy.processing.JWTClaimsSetValidator;
@@ -68,11 +69,11 @@ import io.reactivex.rxjava3.core.Maybe;
 import io.reactivex.rxjava3.core.Single;
 import io.vertx.rxjava3.core.http.HttpHeaders;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.text.ParseException;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -131,6 +132,8 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     ) {}
 
     private final JWTProcessorProvider jwtProcessorResolver;
+
+    private TemplatedValues authorizationServerValues;
 
     private RevocationChecker revocationChecker;
     private JWTClaimsSetValidator jwtClaimsSetValidator;
@@ -206,15 +209,22 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
      */
     @Override
     public Single<Boolean> wwwAuthenticate(final HttpPlainExecutionContext ctx) {
-        String challenge = BEARER_CHALLENGE;
-
-        if (hasProtectedResourceMetadata()) {
-            URI uri = originalRequestUri(ctx);
-            if (uri != null) {
-                challenge += " resource_metadata=\"" + resourceMetadataUrl(ctx, uri) + "\"";
-            }
+        URI uri = hasProtectedResourceMetadata() ? originalRequestUri(ctx) : null;
+        if (uri == null) {
+            return challenge(ctx, BEARER_CHALLENGE);
         }
+        // No hint when no authorization server resolves for this request: it would point at a document that is not served.
+        return authorizationServers(ctx).flatMap(authorizationServers ->
+            challenge(
+                ctx,
+                authorizationServers.isEmpty()
+                    ? BEARER_CHALLENGE
+                    : BEARER_CHALLENGE + " resource_metadata=\"" + resourceMetadataUrl(ctx, uri) + "\""
+            )
+        );
+    }
 
+    private static Single<Boolean> challenge(HttpPlainExecutionContext ctx, String challenge) {
         ctx.response().headers().set(HttpHeaderNames.WWW_AUTHENTICATE, challenge);
         return Single.just(true);
     }
@@ -232,9 +242,9 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
 
     /**
      * Serves the RFC 9728 OAuth 2.0 Protected Resource Metadata document at
-     * {@code /.well-known/oauth-protected-resource}, advertising the configured authorization servers
+     * {@code /.well-known/oauth-protected-resource}, advertising the authorization servers resolved for the request
      * as the issuers that can mint valid tokens for this resource. Only active when
-     * {@code protectedResourceMetadata.authorizationServers} is configured.
+     * {@code protectedResourceMetadata.authorizationServers} is configured and at least one of them resolves.
      */
     @Override
     public Single<Boolean> onWellKnown(final HttpPlainExecutionContext ctx) {
@@ -252,21 +262,26 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
             return Single.just(false);
         }
 
-        ProtectedResourceMetadata metadata = new ProtectedResourceMetadata(
-            uri.getScheme() + "://" + uri.getRawAuthority() + protectedResourcePath,
-            authorizationServers(),
-            configuration.getRequiredScopes()
-        );
+        return authorizationServers(ctx).map(authorizationServers -> {
+            if (authorizationServers.isEmpty()) {
+                return false;
+            }
+            ProtectedResourceMetadata metadata = new ProtectedResourceMetadata(
+                uri.getScheme() + "://" + uri.getRawAuthority() + protectedResourcePath,
+                authorizationServers,
+                configuration.getRequiredScopes()
+            );
 
-        try {
-            String document = METADATA_MAPPER.writeValueAsString(metadata);
-            ctx.response().headers().set(HttpHeaderNames.CONTENT_TYPE, MediaType.APPLICATION_JSON);
-            ctx.response().body(Buffer.buffer(document));
-            return Single.just(true);
-        } catch (JsonProcessingException e) {
-            ctx.withLogger(log).error("Unable to serialize JWT protected resource metadata", e);
-            return Single.just(false);
-        }
+            try {
+                String document = METADATA_MAPPER.writeValueAsString(metadata);
+                ctx.response().headers().set(HttpHeaderNames.CONTENT_TYPE, MediaType.APPLICATION_JSON);
+                ctx.response().body(Buffer.buffer(document));
+                return true;
+            } catch (JsonProcessingException e) {
+                ctx.withLogger(log).error("Unable to serialize JWT protected resource metadata", e);
+                return false;
+            }
+        });
     }
 
     /**
@@ -308,26 +323,52 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
         }
     }
 
+    /**
+     * Whether authorization servers are configured, read from the configuration alone: blank entries do not count, expressions
+     * do, whatever they resolve to. The gateway asks {@link #requireSubscription(BaseExecutionContext)} before running the plan,
+     * so the answer must not depend on the request.
+     */
     private boolean hasProtectedResourceMetadata() {
-        return !authorizationServers().isEmpty();
+        return !authorizationServerValues().isEmpty();
     }
 
     /**
-     * The configured issuers, blank entries dropped, so the same list gates the feature, restricts the iss claim and lands in the
-     * document - an empty issuer must not open the gate and then be advertised.
+     * The issuers resolved for this request, so that the same list restricts the iss claim and lands in the document. It is empty
+     * when no expression resolves, which then trusts no issuer and serves no document.
      */
-    private List<String> authorizationServers() {
-        JWTPolicyConfiguration.ProtectedResourceMetadataConfiguration metadata = configuration.getProtectedResourceMetadata();
-        if (metadata == null || metadata.getAuthorizationServers() == null) {
-            return List.of();
+    private Single<List<String>> authorizationServers(BaseExecutionContext ctx) {
+        return authorizationServerValues().resolve(ctx);
+    }
+
+    private TemplatedValues authorizationServerValues() {
+        TemplatedValues values = authorizationServerValues;
+        if (values == null) {
+            JWTPolicyConfiguration.ProtectedResourceMetadataConfiguration metadata = configuration.getProtectedResourceMetadata();
+            values = TemplatedValues.of(metadata == null ? null : metadata.getAuthorizationServers(), JWTPolicy::isIssuerUrl);
+            authorizationServerValues = values;
         }
-        return metadata
-            .getAuthorizationServers()
-            .stream()
-            .filter(Objects::nonNull)
-            .map(String::strip)
-            .filter(server -> !server.isEmpty())
-            .toList();
+        return values;
+    }
+
+    /**
+     * An authorization server is identified by its issuer URL (RFC 8414 §2): an absolute http(s) URL with a host and neither
+     * query nor fragment. Its path must also be normalized: no {@code .} or {@code ..} segment can come from the request.
+     * Only checked on the values an expression produces.
+     */
+    private static boolean isIssuerUrl(String value) {
+        try {
+            URI uri = new URI(value);
+            String scheme = uri.getScheme();
+            return (
+                ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) &&
+                uri.getHost() != null &&
+                uri.getRawQuery() == null &&
+                uri.getRawFragment() == null &&
+                uri.normalize().getRawPath().equals(uri.getRawPath())
+            );
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     @Override
@@ -400,18 +441,27 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
             ctx.setAttribute(CONTEXT_ATTRIBUTE_JWT, jwtToken);
             // With no subscription to match, the issuer is what tells this plan's tokens apart: an invalid token lets the
             // security chain try the API's other plans. The claims are not verified yet, which is enough to pick a plan:
-            // the plan picked still verifies the token in full.
-            if (!requireSubscription(ctx) && !authorizationServers().contains(getIssuer(jwtToken))) {
-                return Maybe.just(SecurityToken.invalid(SecurityToken.TokenType.CLIENT_ID));
+            // the plan picked still verifies the token in full. When no authorization server resolves, the plan takes no token.
+            if (!requireSubscription(ctx)) {
+                final LazyJWT token = jwtToken;
+                final String issuer = getIssuer(token);
+                return authorizationServers(ctx)
+                    .map(authorizationServers ->
+                        issuer != null && authorizationServers.contains(issuer)
+                            ? securityToken(token)
+                            : SecurityToken.invalid(SecurityToken.TokenType.CLIENT_ID)
+                    )
+                    .toMaybe();
             }
-            String clientId = getClientId(jwtToken);
-            if (clientId != null) {
-                return Maybe.just(SecurityToken.forClientId(clientId));
-            }
-            return Maybe.just(SecurityToken.invalid(SecurityToken.TokenType.CLIENT_ID));
+            return Maybe.just(securityToken(jwtToken));
         }
 
         return Maybe.empty();
+    }
+
+    private SecurityToken securityToken(LazyJWT jwtToken) {
+        String clientId = getClientId(jwtToken);
+        return clientId != null ? SecurityToken.forClientId(clientId) : SecurityToken.invalid(SecurityToken.TokenType.CLIENT_ID);
     }
 
     private String getIssuer(LazyJWT jwtToken) {
@@ -449,31 +499,42 @@ public class JWTPolicy extends JWTPolicyV3 implements HttpSecurityPolicy, KafkaS
     }
 
     // With no subscription to tie the token to an application, the listed issuers do. RFC 9068 §4: exact match.
+    // The plan requires no subscription only when authorization servers are configured: if none resolves, no issuer is trusted.
     private Single<JWTClaimsSet> validateIssuer(BaseExecutionContext ctx, JWTClaimsSet claims) {
-        if (requireSubscription(ctx) || (claims.getIssuer() != null && authorizationServers().contains(claims.getIssuer()))) {
+        if (requireSubscription(ctx)) {
             return Single.just(claims);
         }
-        RuntimeException cause = new RuntimeException(ERROR_MSG_UNTRUSTED_ISSUER);
-        reportError(ctx, cause);
-        return interruptUnauthorized(ctx, JWT_UNTRUSTED_ISSUER, cause);
+        return authorizationServers(ctx).flatMap(authorizationServers -> {
+            if (claims.getIssuer() != null && authorizationServers.contains(claims.getIssuer())) {
+                return Single.just(claims);
+            }
+            RuntimeException cause = new RuntimeException(ERROR_MSG_UNTRUSTED_ISSUER);
+            reportError(ctx, cause);
+            return interruptUnauthorized(ctx, JWT_UNTRUSTED_ISSUER, cause);
+        });
     }
 
     // Without a subscription, the audience is what ties the token to this API: every application of a trusted issuer
     // could otherwise call it. No default can stand in for it: Entra ID, for one, does not reliably put the resource URL in 'aud'.
     private Single<JWTClaimsSet> validateAudience(BaseExecutionContext ctx, JWTClaimsSet claims) {
-        List<String> audiences = configuration.getAudiences();
-        boolean noAudience = audiences == null || audiences.isEmpty();
-        if (noAudience && !requireSubscription(ctx)) {
+        if (!restrictsAudience()) {
+            if (requireSubscription(ctx)) {
+                return Single.just(claims);
+            }
             RuntimeException cause = new RuntimeException(ERROR_MSG_NO_AUDIENCE);
             reportError(ctx, cause);
             return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
         }
-        if (hasConfiguredAudience(claims)) {
-            return Single.just(claims);
-        }
-        RuntimeException cause = new RuntimeException(ERROR_MSG_INVALID_AUDIENCE);
-        reportError(ctx, cause);
-        return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
+        return audienceValues()
+            .resolve(ctx)
+            .flatMap(audiences -> {
+                if (hasConfiguredAudience(claims, audiences)) {
+                    return Single.just(claims);
+                }
+                RuntimeException cause = new RuntimeException(ERROR_MSG_INVALID_AUDIENCE);
+                reportError(ctx, cause);
+                return interruptUnauthorized(ctx, JWT_INVALID_AUDIENCE, cause);
+            });
     }
 
     private Single<JWTClaimsSet> validateScopes(BaseExecutionContext ctx, JWTClaimsSet claims) {

@@ -32,6 +32,7 @@ import io.gravitee.policy.api.annotations.OnRequest;
 import io.gravitee.policy.jwt.alg.Signature;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.jwt.utils.ClaimPathResolver;
+import io.gravitee.policy.jwt.utils.TemplatedValues;
 import io.gravitee.policy.jwt.utils.TokenExtractor;
 import io.gravitee.policy.processing.JWTClaimsSetValidator;
 import io.gravitee.policy.v3.jwt.exceptions.InvalidAudienceException;
@@ -56,13 +57,12 @@ import io.vertx.core.Vertx;
 import java.net.MalformedURLException;
 import java.security.cert.X509Certificate;
 import java.text.ParseException;
+import java.util.Collection;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Collectors;
 import javax.net.ssl.SSLSession;
 import lombok.CustomLog;
 import org.slf4j.MDC;
@@ -108,6 +108,8 @@ public class JWTPolicyV3 {
     protected JWTPolicyConfiguration configuration;
 
     private JWTClaimsSetValidator jwtClaimsSetValidator;
+
+    private TemplatedValues audienceValues;
 
     /**
      * Create a new JWT Policy instance based on its associated configuration
@@ -203,20 +205,34 @@ public class JWTPolicyV3 {
         }
     }
 
-    // A list of blank entries still restricts the plan, to none: dropping them would accept any audience.
-    // Surrounding whitespace is stripped: checked with Java regex, the schema pattern lets a trailing line break through.
-    protected boolean hasConfiguredAudience(JWTClaimsSet claims) {
+    /**
+     * Whether the plan restricts the audience, read from the configuration alone and never from what the audiences resolve to:
+     * a list of blank entries, or of expressions that resolve to nothing, still restricts the plan, to no audience. Reading it
+     * from the resolution would accept any audience instead.
+     */
+    protected boolean restrictsAudience() {
         List<String> audiences = configuration.getAudiences();
-        if (audiences == null || audiences.isEmpty()) {
-            return true;
+        return audiences != null && !audiences.isEmpty();
+    }
+
+    /**
+     * The configured audiences, stripped of surrounding whitespace (checked with Java regex, the schema pattern lets a trailing
+     * line break through), blank entries dropped, and expressions resolved for the request.
+     */
+    protected TemplatedValues audienceValues() {
+        TemplatedValues values = audienceValues;
+        if (values == null) {
+            values = TemplatedValues.of(configuration.getAudiences(), audience -> true);
+            audienceValues = values;
         }
-        Set<String> accepted = audiences
-            .stream()
-            .filter(Objects::nonNull)
-            .map(String::strip)
-            .filter(audience -> !audience.isEmpty())
-            .collect(Collectors.toSet());
-        return claims.getAudience().stream().anyMatch(accepted::contains);
+        return values;
+    }
+
+    /**
+     * Only meaningful when {@link #restrictsAudience()}: an empty list of accepted audiences accepts no token.
+     */
+    protected static boolean hasConfiguredAudience(JWTClaimsSet claims, Collection<String> acceptedAudiences) {
+        return claims.getAudience().stream().anyMatch(acceptedAudiences::contains);
     }
 
     protected String getClientId(JWTClaimsSet claims) {
@@ -272,32 +288,46 @@ public class JWTPolicyV3 {
             final AbstractKeyProcessor keyProcessor = buildKeyProcessor(executionContext, token, signature);
 
             CompletableFuture<JWTClaimsSet> process = keyProcessor.process(signature, token);
-            return process.thenApply(jwtClaimsSet -> {
-                // Validate confirmation method
-                JWTPolicyConfiguration.ConfirmationMethodValidation confirmationMethodValidation =
-                    configuration.getConfirmationMethodValidation();
-                if (
-                    confirmationMethodValidation != null &&
-                    confirmationMethodValidation.getCertificateBoundThumbprint().isEnabled() &&
-                    !isValidCertificateThumbprint(
-                        jwtClaimsSet,
-                        executionContext.request().sslSession(),
-                        executionContext.request().headers(),
-                        confirmationMethodValidation.isIgnoreMissing(),
-                        confirmationMethodValidation.getCertificateBoundThumbprint()
-                    )
-                ) {
-                    keyProcessor.invalidate(token);
-                    throw new InvalidCertificateThumbprintException("Confirmation method validation failed");
-                }
-                if (!hasConfiguredAudience(jwtClaimsSet)) {
+            return process
+                .thenApply(jwtClaimsSet -> {
+                    // Validate confirmation method
+                    JWTPolicyConfiguration.ConfirmationMethodValidation confirmationMethodValidation =
+                        configuration.getConfirmationMethodValidation();
+                    if (
+                        confirmationMethodValidation != null &&
+                        confirmationMethodValidation.getCertificateBoundThumbprint().isEnabled() &&
+                        !isValidCertificateThumbprint(
+                            jwtClaimsSet,
+                            executionContext.request().sslSession(),
+                            executionContext.request().headers(),
+                            confirmationMethodValidation.isIgnoreMissing(),
+                            confirmationMethodValidation.getCertificateBoundThumbprint()
+                        )
+                    ) {
+                        keyProcessor.invalidate(token);
+                        throw new InvalidCertificateThumbprintException("Confirmation method validation failed");
+                    }
+                    return jwtClaimsSet;
+                })
+                .thenCompose(jwtClaimsSet -> validateAudience(executionContext, jwtClaimsSet));
+        } catch (ParseException pe) {
+            return CompletableFuture.failedFuture(new InvalidTokenException(pe));
+        }
+    }
+
+    private CompletionStage<JWTClaimsSet> validateAudience(ExecutionContext executionContext, JWTClaimsSet jwtClaimsSet) {
+        if (!restrictsAudience()) {
+            return CompletableFuture.completedFuture(jwtClaimsSet);
+        }
+        return audienceValues()
+            .resolve(executionContext::getTemplateEngine)
+            .toCompletionStage()
+            .thenApply(audiences -> {
+                if (!hasConfiguredAudience(jwtClaimsSet, audiences)) {
                     throw new InvalidAudienceException(ERROR_MSG_INVALID_AUDIENCE);
                 }
                 return jwtClaimsSet;
             });
-        } catch (ParseException pe) {
-            return CompletableFuture.failedFuture(new InvalidTokenException(pe));
-        }
     }
 
     private AbstractKeyProcessor buildKeyProcessor(ExecutionContext executionContext, String token, Signature signature)
