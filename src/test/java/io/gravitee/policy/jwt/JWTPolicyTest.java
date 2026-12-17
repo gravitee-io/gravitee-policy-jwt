@@ -37,12 +37,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -61,6 +63,8 @@ import com.nimbusds.jwt.proc.JWTProcessor;
 import io.gravitee.common.http.HttpStatusCode;
 import io.gravitee.common.security.jwt.LazyJWT;
 import io.gravitee.definition.model.v4.ApiType;
+import io.gravitee.el.TemplateEngine;
+import io.gravitee.el.spel.context.SecuredResolver;
 import io.gravitee.gateway.api.buffer.Buffer;
 import io.gravitee.gateway.api.http.HttpHeaderNames;
 import io.gravitee.gateway.api.http.HttpHeaders;
@@ -70,6 +74,7 @@ import io.gravitee.gateway.reactive.api.context.http.HttpPlainExecutionContext;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainRequest;
 import io.gravitee.gateway.reactive.api.context.http.HttpPlainResponse;
 import io.gravitee.gateway.reactive.api.context.kafka.KafkaConnectionContext;
+import io.gravitee.gateway.reactive.api.el.EvaluableRequest;
 import io.gravitee.gateway.reactive.api.policy.SecurityToken;
 import io.gravitee.policy.jwt.configuration.JWTPolicyConfiguration;
 import io.gravitee.policy.jwt.configuration.RevocationCheckConfiguration;
@@ -82,11 +87,14 @@ import io.reactivex.rxjava3.observers.TestObserver;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import javax.security.auth.callback.Callback;
 import net.minidev.json.JSONObject;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerValidatorCallback;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -149,6 +157,14 @@ class JWTPolicyTest {
     private RevocationChecker revocationChecker;
 
     private JWTPolicy cut;
+
+    /**
+     * The gateway loads the EL method whitelist at startup; without it, no method can be called from an expression.
+     */
+    @BeforeAll
+    static void initializeExpressionLanguage() {
+        SecuredResolver.initialize(null);
+    }
 
     @BeforeEach
     void init() {
@@ -1545,6 +1561,424 @@ class JWTPolicyTest {
         final List<String> values = new java.util.ArrayList<>();
         arrayNode.forEach(node -> values.add(node.asText()));
         return values;
+    }
+
+    // ---- Gravitee EL in authorization servers and audiences ----
+
+    private static final String TEMPLATED_AUTHORIZATION_SERVER = "https://idp.example.com/realms/{#request.host.split('[.:]')[0]}";
+    private static final String TEMPLATED_AUDIENCE = "api://{#request.host.split('[.:]')[0]}";
+    private static final String TENANT_A_HOST = "tenant-a.mcp.example.com:8082";
+    private static final String TENANT_B_HOST = "tenant-b.mcp.example.com:8082";
+    private static final String TENANT_A_ISSUER = "https://idp.example.com/realms/tenant-a";
+    private static final String TENANT_A_AUDIENCE = "api://tenant-a";
+
+    @Test
+    void requireSubscription_should_read_the_configured_authorization_servers_without_evaluating_them() {
+        when(ctx.getInternalAttribute(InternalContextAttributes.ATTR_INTERNAL_API_TYPE)).thenReturn("MCP_PROXY");
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+
+        assertThat(cut.requireSubscription(ctx)).isFalse();
+        verify(ctx, never()).getTemplateEngine();
+    }
+
+    @Test
+    void onWellKnown_should_advertise_the_authorization_servers_resolved_for_the_request() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(
+            metadataConfiguration("https://static.example.com/", TEMPLATED_AUTHORIZATION_SERVER, TEMPLATED_AUTHORIZATION_SERVER)
+        );
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        stubWellKnownRequest(
+            "/.well-known/oauth-protected-resource/mcp",
+            "https://tenant-a.mcp.example.com:8082/.well-known/oauth-protected-resource/mcp"
+        );
+
+        final JsonNode json = serveWellKnownDocument();
+
+        assertThat(json.get("resource").asText()).isEqualTo("https://tenant-a.mcp.example.com:8082/mcp");
+        assertThat(toStringList(json.get("authorization_servers"))).containsExactly("https://static.example.com/", TENANT_A_ISSUER);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "{#request.host}",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[0]}?tenant=a",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[0]}#a",
+            "ftp://idp.example.com/realms/{#request.host.split('[.:]')[0]}",
+            "/realms/{#request.host.split('[.:]')[0]}",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[9]}",
+            "https://idp.example.com/realms/{#request.host.split(}",
+            "{#request.host.matches('nothing')?'https://idp.example.com/':null}",
+            "https:{#request.host.split('[.:]')[0]}",
+            "https://idp.example.com/realms/../{#request.host.split('[.:]')[0]}",
+        }
+    )
+    void onWellKnown_should_not_serve_a_document_when_no_authorization_server_resolves(String configured) {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(configured));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        stubWellKnownRequest(
+            "/.well-known/oauth-protected-resource/mcp",
+            "https://tenant-a.mcp.example.com:8082/.well-known/oauth-protected-resource/mcp"
+        );
+
+        cut.onWellKnown(ctx).test().assertValue(false);
+        verify(ctx, never()).response();
+    }
+
+    @Test
+    void wwwAuthenticate_should_advertise_the_metadata_when_an_authorization_server_resolves() {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        when(ctx.getAttribute(ContextAttributes.ATTR_REQUEST_ORIGINAL_URL)).thenReturn("https://tenant-a.mcp.example.com:8082/mcp");
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(ctx.response()).thenReturn(response);
+        when(response.headers()).thenReturn(headers);
+
+        cut.wwwAuthenticate(ctx).test().assertValue(true);
+
+        verify(headers).set(
+            HttpHeaderNames.WWW_AUTHENTICATE,
+            "Bearer resource_metadata=\"https://tenant-a.mcp.example.com:8082/.well-known/oauth-protected-resource/mcp\""
+        );
+    }
+
+    @Test
+    void wwwAuthenticate_should_challenge_without_a_hint_when_no_authorization_server_resolves() {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("{#request.host}"));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        lenient()
+            .when(ctx.getAttribute(ContextAttributes.ATTR_REQUEST_ORIGINAL_URL))
+            .thenReturn("https://tenant-a.mcp.example.com:8082/mcp");
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(ctx.response()).thenReturn(response);
+        when(response.headers()).thenReturn(headers);
+
+        cut.wwwAuthenticate(ctx).test().assertValue(true);
+
+        verify(headers).set(HttpHeaderNames.WWW_AUTHENTICATE, "Bearer");
+    }
+
+    @Test
+    void should_accept_token_issued_by_the_authorization_server_resolved_for_the_request() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        when(configuration.getAudiences()).thenReturn(List.of(TEMPLATED_AUDIENCE));
+        final TemplateEngine engine = givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        stubTokenProcessing(claimsSet(TENANT_A_ISSUER, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+
+        verify(engine, times(1)).eval(TEMPLATED_AUTHORIZATION_SERVER, String.class);
+        verify(engine, times(1)).eval(TEMPLATED_AUDIENCE, String.class);
+    }
+
+    @Test
+    void should_resolve_the_authorization_servers_once_per_request() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        when(configuration.getAudiences()).thenReturn(List.of(TENANT_A_AUDIENCE));
+        final TemplateEngine engine = givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        stubTokenProcessing(claimsSet(TENANT_A_ISSUER, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        lenient()
+            .when(ctx.getAttribute(ContextAttributes.ATTR_REQUEST_ORIGINAL_URL))
+            .thenReturn("https://tenant-a.mcp.example.com:8082/mcp");
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(ctx.response()).thenReturn(response);
+        when(response.headers()).thenReturn(headers);
+
+        cut.onRequest(ctx).test().assertComplete();
+        cut.wwwAuthenticate(ctx).test().assertValue(true);
+
+        verify(engine, times(1)).eval(TEMPLATED_AUTHORIZATION_SERVER, String.class);
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_was_issued_by_the_authorization_server_of_another_host() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        lenient().when(configuration.getAudiences()).thenReturn(List.of(TENANT_A_AUDIENCE));
+        givenARequestTo(TENANT_B_HOST, ApiType.MCP_PROXY);
+        stubTokenProcessing(claimsSet(TENANT_A_ISSUER, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "{#request.host}",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[0]}?tenant=a",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[9]}",
+            "https://idp.example.com/realms/{#request.host.split(}",
+            "{#request.host.matches('nothing')?'https://idp.example.com/':null}",
+            "https:{#request.host.split('[.:]')[0]}",
+            "https://idp.example.com/realms/../{#request.host.split('[.:]')[0]}",
+        }
+    )
+    void should_interrupt_with_401_when_no_authorization_server_resolves(String configured) throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(configured));
+        lenient().when(configuration.getAudiences()).thenReturn(List.of(TENANT_A_AUDIENCE));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        // A token whose issuer is the raw configured value: the unresolved template must never be trusted.
+        stubTokenProcessing(claimsSet(configured, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        assertThat(cut.requireSubscription(ctx)).isFalse();
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @Test
+    void should_accept_token_whose_audience_is_the_one_resolved_for_the_request() throws Exception {
+        when(configuration.getAudiences()).thenReturn(List.of(TEMPLATED_AUDIENCE));
+        givenARequestTo(TENANT_A_HOST, ApiType.PROXY);
+        stubTokenProcessing(claimsSet(ISSUER, List.of("api://another-app", TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_audience_is_the_one_of_another_host() throws Exception {
+        when(configuration.getAudiences()).thenReturn(List.of(TEMPLATED_AUDIENCE));
+        givenARequestTo(TENANT_B_HOST, ApiType.PROXY);
+        stubTokenProcessing(claimsSet(ISSUER, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    /**
+     * Audiences that are configured but resolve to nothing restrict the plan to no audience: they never fall back to the
+     * "no audience configured" behavior, which accepts any audience on a plan that requires a subscription.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "PROXY|{#request.headers['X-Missing'][0]}",
+            "PROXY|{#request.host.split('[.:]')[9]}",
+            "PROXY|{#request.host.split(}",
+            "PROXY|{#request.host.matches('nothing')?'api://a':''}",
+            "MCP_PROXY|{#request.headers['X-Missing'][0]}",
+            "MCP_PROXY|{#request.host.split(}",
+        }
+    )
+    void should_interrupt_with_401_when_configured_audiences_resolve_to_nothing(ApiType apiType, String configured) throws Exception {
+        lenient().when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(ISSUER));
+        when(configuration.getAudiences()).thenReturn(List.of(configured));
+        givenARequestTo(TENANT_A_HOST, apiType);
+        // The token carries the raw configured value, an empty one and a real one: none may pass.
+        stubTokenProcessing(claimsSet(ISSUER, List.of(configured, "", TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_INVALID_AUDIENCE);
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "api://acme,", "api://another-app,invalid_token", "api://{#tenant},invalid_token" })
+    void should_apply_the_resolved_audiences_to_a_kafka_connection(String tokenAudience, String expectedError) throws Exception {
+        final KafkaConnectionContext kafkaContext = mock(KafkaConnectionContext.class);
+        final OAuthBearerValidatorCallback callback = new OAuthBearerValidatorCallback(TOKEN);
+        lenient().when(kafkaContext.callbacks()).thenReturn(new Callback[] { callback });
+        lenient().when(kafkaContext.getComponent(Environment.class)).thenReturn(new StandardEnvironment());
+        lenient().when(kafkaContext.getAttribute(CONTEXT_ATTRIBUTE_TOKEN)).thenReturn(TOKEN);
+        final TemplateEngine engine = TemplateEngine.templateEngine();
+        engine.getTemplateContext().setVariable("tenant", "acme");
+        when(kafkaContext.getTemplateEngine()).thenReturn(engine);
+        when(configuration.getAudiences()).thenReturn(List.of("api://{#tenant}"));
+        when(jwtProcessorResolver.provide(kafkaContext)).thenReturn(Maybe.just(jwtProcessor));
+        when(jwtProcessor.process(any(JWT.class), isNull())).thenReturn(claimsSet(ISSUER, List.of(tokenAudience)));
+
+        cut.authenticate(kafkaContext).test().assertComplete();
+
+        assertThat(callback.errorStatus()).isEqualTo(expectedError);
+        assertThat(callback.token() == null).isEqualTo(expectedError != null);
+    }
+
+    @Test
+    void extractSecurityToken_should_select_the_plan_when_the_issuer_is_the_authorization_server_resolved_for_the_request() {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        givenBearerToken(plainToken(TENANT_A_ISSUER));
+
+        cut
+            .extractSecurityToken(ctx)
+            .test()
+            .assertComplete()
+            .assertValue(token -> !token.isInvalid() && "unit-test".equals(token.getTokenValue()));
+    }
+
+    @Test
+    void extractSecurityToken_should_leave_a_token_of_the_authorization_server_of_another_host_to_the_next_plan() {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        givenARequestTo(TENANT_B_HOST, ApiType.MCP_PROXY);
+        givenBearerToken(plainToken(TENANT_A_ISSUER));
+
+        cut.extractSecurityToken(ctx).test().assertComplete().assertValue(SecurityToken::isInvalid);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+            "{#request.host}",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[0]}?tenant=a",
+            "https://idp.example.com/realms/{#request.host.split('[.:]')[9]}",
+            "https://idp.example.com/realms/{#request.host.split(}",
+            "{#request.host.matches('nothing')?'https://idp.example.com/':null}",
+            "https:{#request.host.split('[.:]')[0]}",
+            "https://idp.example.com/realms/../{#request.host.split('[.:]')[0]}",
+        }
+    )
+    void extractSecurityToken_should_take_no_token_when_no_authorization_server_resolves(String configured) {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(configured));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        // A token whose issuer is the raw configured value: the unresolved template must never select the plan.
+        givenBearerToken(plainToken(configured));
+
+        cut.extractSecurityToken(ctx).test().assertComplete().assertValue(SecurityToken::isInvalid);
+    }
+
+    @Test
+    void extractSecurityToken_should_take_no_token_without_issuer_when_authorization_servers_are_templated() {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        givenBearerToken(plainToken(null));
+
+        cut.extractSecurityToken(ctx).test().assertComplete().assertValue(SecurityToken::isInvalid);
+    }
+
+    @Test
+    void should_interrupt_with_401_when_token_carries_no_issuer_and_authorization_servers_are_templated() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        lenient().when(configuration.getAudiences()).thenReturn(List.of(TENANT_A_AUDIENCE));
+        givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        stubTokenProcessing(claimsSet(null, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        when(ctx.interruptWith(any())).thenReturn(Completable.error(new RuntimeException(MOCK_EXCEPTION)));
+
+        cut.onRequest(ctx).test().assertError(Throwable.class);
+
+        verifyInterruptedWithKey(JWT_UNTRUSTED_ISSUER);
+    }
+
+    @Test
+    void should_resolve_the_authorization_servers_once_for_plan_selection_and_validation() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration(TEMPLATED_AUTHORIZATION_SERVER));
+        when(configuration.getAudiences()).thenReturn(List.of(TENANT_A_AUDIENCE));
+        final TemplateEngine engine = givenARequestTo(TENANT_A_HOST, ApiType.MCP_PROXY);
+        givenBearerToken(plainToken(TENANT_A_ISSUER));
+        cut
+            .extractSecurityToken(ctx)
+            .test()
+            .assertValue(token -> !token.isInvalid());
+
+        stubTokenProcessing(claimsSet(TENANT_A_ISSUER, List.of(TENANT_A_AUDIENCE)));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        cut.onRequest(ctx).test().assertComplete();
+
+        verify(engine, times(1)).eval(TEMPLATED_AUTHORIZATION_SERVER, String.class);
+    }
+
+    private static String plainToken(String issuer) {
+        return new PlainJWT(new JWTClaimsSet.Builder().issuer(issuer).subject("unit-test").audience("unit-test").build()).serialize();
+    }
+
+    /**
+     * Regression guard for configurations without any expression: they behave as before EL support was added, and the
+     * template engine is never reached on any path.
+     */
+    @Test
+    void static_configuration_should_never_reach_the_template_engine() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("https://my-tenant.logto.app/oidc"));
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet("https://my-tenant.logto.app/oidc", List.of("api://mcp-server")));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+        lenient().when(ctx.getAttribute(ContextAttributes.ATTR_REQUEST_ORIGINAL_URL)).thenReturn("https://gateway.example.com/mcp");
+        final HttpHeaders headers = mock(HttpHeaders.class);
+        when(ctx.response()).thenReturn(response);
+        when(response.headers()).thenReturn(headers);
+
+        assertThat(cut.requireSubscription(ctx)).isFalse();
+        // TOKEN is issued by another issuer: the static list still leaves it to the next plan.
+        cut.extractSecurityToken(ctx).test().assertValue(SecurityToken::isInvalid);
+        cut.onRequest(ctx).test().assertComplete();
+        cut.wwwAuthenticate(ctx).test().assertValue(true);
+
+        verify(headers).set(
+            HttpHeaderNames.WWW_AUTHENTICATE,
+            "Bearer resource_metadata=\"https://gateway.example.com/.well-known/oauth-protected-resource/mcp\""
+        );
+        verify(ctx, never()).getTemplateEngine();
+        verify(ctx, never()).putInternalAttribute(any(), any());
+        verify(ctx, never()).setInternalAttribute(any(), any());
+    }
+
+    /**
+     * Static entries are advertised and trusted exactly as configured, stripped of surrounding whitespace: no URL check and no
+     * deduplication, which only apply to the values an expression produces.
+     */
+    @Test
+    void static_authorization_servers_should_be_advertised_and_trusted_as_configured() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(
+            metadataConfiguration("https://my-tenant.logto.app/oidc", " urn:example:issuer ", "https://my-tenant.logto.app/oidc")
+        );
+        stubWellKnownRequest(
+            "/.well-known/oauth-protected-resource/mcp",
+            "https://gateway.example.com/.well-known/oauth-protected-resource/mcp"
+        );
+
+        assertThat(toStringList(serveWellKnownDocument().get("authorization_servers"))).containsExactly(
+            "https://my-tenant.logto.app/oidc",
+            "urn:example:issuer",
+            "https://my-tenant.logto.app/oidc"
+        );
+        verify(ctx, never()).getTemplateEngine();
+    }
+
+    @Test
+    void static_authorization_server_that_is_not_a_url_should_still_be_trusted() throws Exception {
+        when(configuration.getProtectedResourceMetadata()).thenReturn(metadataConfiguration("urn:example:issuer"));
+        when(configuration.getAudiences()).thenReturn(List.of("api://mcp-server"));
+        givenAnMcpProxy();
+        stubTokenProcessing(claimsSet("urn:example:issuer", List.of("api://mcp-server")));
+        when(ctx.metrics()).thenReturn(mock(Metrics.class));
+
+        cut.onRequest(ctx).test().assertComplete();
+    }
+
+    /**
+     * Backs the context's internal attributes with a map and exposes {@code #request} to the real template engine, as the
+     * gateway does. The returned engine is a spy, to count evaluations.
+     */
+    private TemplateEngine givenARequestTo(String host, ApiType apiType) {
+        final Map<String, Object> internalAttributes = new HashMap<>();
+        internalAttributes.put(InternalContextAttributes.ATTR_INTERNAL_API_TYPE, apiType.name());
+        lenient()
+            .when(ctx.getInternalAttribute(anyString()))
+            .thenAnswer(invocation -> internalAttributes.get(invocation.<String>getArgument(0)));
+        lenient()
+            .doAnswer(invocation -> internalAttributes.put(invocation.getArgument(0), invocation.getArgument(1)))
+            .when(ctx)
+            .putInternalAttribute(anyString(), any());
+        lenient().when(request.host()).thenReturn(host);
+        final TemplateEngine engine = spy(TemplateEngine.templateEngine());
+        engine.getTemplateContext().setVariable("request", new EvaluableRequest(request));
+        lenient().when(ctx.getTemplateEngine()).thenReturn(engine);
+        return engine;
     }
 
     private void verifyMetricsAttributesAndHeaders(Metrics metrics, HttpHeaders headers, String expectedClientId, String expectedSubject) {

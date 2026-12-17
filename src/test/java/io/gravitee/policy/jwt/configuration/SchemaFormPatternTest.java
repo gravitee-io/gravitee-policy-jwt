@@ -54,6 +54,25 @@ class SchemaFormPatternTest {
         assertThat(Pattern.compile(pattern).matcher(value).find()).isEqualTo(accepted);
     }
 
+    /**
+     * The expressions the documentation shows must be accepted as they are: an expression holds no whitespace.
+     */
+    @ParameterizedTest
+    @CsvSource(
+        delimiter = '|',
+        quoteCharacter = '"',
+        value = {
+            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|https://idp.example.com/realms/{#request.host.split('[.:]')[0]}",
+            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|{#request.host.matches('[a-z0-9-]+[.]mcp[.]example[.]com(:[0-9]+)?')?'https://idp.example.com/realms/'+#request.host.split('[.:]')[0]:null}",
+            "/properties/audiences/items/pattern|https://{#request.host.split(':')[0]}/mcp",
+            "/properties/protectedResourceMetadata/properties/authorizationServers/items/pattern|https://idp.example.com/realms/{#request.host.toLowerCase().split('[.:]')[0]}",
+        }
+    )
+    void should_accept_the_documented_expressions(String patternPointer, String value) throws Exception {
+        assertThat(Pattern.compile(schema().at(patternPointer).asText()).matcher(value).find()).isTrue();
+        assertThat(value).doesNotContainAnyWhitespaces();
+    }
+
     private static JsonNode schema() throws Exception {
         try (InputStream schema = SchemaFormPatternTest.class.getResourceAsStream("/schemas/schema-form.json")) {
             return new ObjectMapper().readTree(schema);
