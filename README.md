@@ -390,6 +390,14 @@ policy:
 
 ## Changelog
 
+#### [8.1.11](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.10...8.1.11) (2026-12-17)
+
+
+##### Bug Fixes
+
+* **jwt:** accept whitespace around configured audiences and issuers on save ([d47e711](https://github.com/gravitee-io/gravitee-policy-jwt/commit/d47e711f26ee1e0b4cee68d8d34fc00400e9098b))
+* **jwt:** leave a token from an unlisted issuer to the API's other plans ([242e3f5](https://github.com/gravitee-io/gravitee-policy-jwt/commit/242e3f55d132fc232cd7ecf4c9688545b851ba10))
+
 #### [8.1.10](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.9...8.1.10) (2026-12-15)
 
 
