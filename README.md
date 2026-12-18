@@ -429,6 +429,13 @@ policy:
 
 ## Changelog
 
+### [8.2.0](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.11...8.2.0) (2026-12-18)
+
+
+##### Features
+
+* **jwt:** resolve authorization servers and audiences with Gravitee EL ([2ab84e8](https://github.com/gravitee-io/gravitee-policy-jwt/commit/2ab84e805ae9ccee909d332f7de6d7c697c39a9d))
+
 #### [8.1.11](https://github.com/gravitee-io/gravitee-policy-jwt/compare/8.1.10...8.1.11) (2026-12-17)
 
 
